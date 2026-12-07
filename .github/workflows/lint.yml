@@ -1,0 +1,30 @@
+name: lint
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: YAML lint
+        run: |
+          pip install --quiet yamllint
+          yamllint -s .
+
+      - name: Kubernetes manifests (kubeconform)
+        run: |
+          curl -sL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz
+          ./kubeconform -strict -summary -ignore-missing-schemas kubernetes/
+
+      - name: Grafana dashboards are valid JSON
+        run: |
+          for f in grafana/*.json; do python3 -m json.tool "$f" > /dev/null && echo "ok $f"; done
+
+      - name: No secrets committed
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

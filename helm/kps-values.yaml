@@ -1,0 +1,73 @@
+# kube-prometheus-stack - home lab (storage-01 runs everything)
+nodeExporter:
+  enabled: false            # hosts run their own node exporters
+kubeControllerManager:
+  enabled: false            # kubeadm binds these to localhost
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheusOperator:
+  nodeSelector: {kubernetes.io/hostname: storage-01}
+  admissionWebhooks:
+    patch:
+      nodeSelector: {kubernetes.io/hostname: storage-01}
+
+kube-state-metrics:
+  nodeSelector: {kubernetes.io/hostname: storage-01}
+
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 30090
+  prometheusSpec:
+    nodeSelector: {kubernetes.io/hostname: storage-01}
+    retention: 90d
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-zfs
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 50Gi}}
+    additionalScrapeConfigs:
+      - job_name: node_exporter
+        static_configs:
+          - targets: ['192.168.50.11:9100', '192.168.50.12:9100', '192.168.50.20:9100']
+      - job_name: nvidia_gpu
+        static_configs:
+          - targets: ['192.168.50.11:9835']
+            labels: {nodename: eagle}
+
+alertmanager:
+  service:
+    type: NodePort
+    nodePort: 30903
+  alertmanagerSpec:
+    nodeSelector: {kubernetes.io/hostname: storage-01}
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-zfs
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 2Gi}}
+
+grafana:
+  nodeSelector: {kubernetes.io/hostname: storage-01}
+  service:
+    type: NodePort
+    nodePort: 30300
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:
+    enabled: true
+    storageClassName: local-zfs
+    size: 5Gi

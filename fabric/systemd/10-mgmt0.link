@@ -1,0 +1,6 @@
+# Stable name for the 1GbE management NIC, matched by MAC (example MAC).
+[Match]
+MACAddress=02:00:00:00:50:12
+
+[Link]
+Name=mgmt0

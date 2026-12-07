@@ -1,0 +1,5 @@
+nodeSelector:
+  gpu: rtx3060
+serviceMonitor:
+  enabled: true
+  interval: 30s        # must be >= the chart's scrapeTimeout (25s)

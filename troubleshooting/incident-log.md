@@ -1,0 +1,36 @@
+# Incident Log
+
+Every issue met while building the lab, in order. Selected cases are written up in [`case-studies.md`](case-studies.md).
+
+
+| # | Symptom | Cause | Fix |
+| :--- | :--- | :--- | :--- |
+| 1 | eagle IB ports appeared as `eth0`/`eth1` after a cold boot | Firmware VPI auto-sense with no cable → defaults to Ethernet | `port_type_array=1,2` + pinning service |
+| 2 | `mstconfig` / `mstflint` segmentation fault on both machines | Bug in mstflint 4.33 (Ubuntu 26.04) with ConnectX-3 | Run mstflint 4.21 in an Ubuntu 22.04 container |
+| 3 | storage-01: `Requested port type for port 1 is not supported on this HCA` | Firmware locked to `LINK_TYPE ETH(2)` on both ports | `mstconfig set LINK_TYPE_P1=3 LINK_TYPE_P2=3` (container) + reboot |
+| 4 | eagle lost `192.168.50.11` after reboot | 1GbE NIC renamed `enp5s0` → `enp6s0`; `mgmt-lan` bound to the old name; NetworkManager auto-created "Wired connection 1" | Bind `mgmt-lan` to MAC, `no-auto-default=*`, `.link` file → `mgmt0` |
+| 5 | Old `roce-rail1` / `roce-rail2` connections with no interface binding | Leftovers from an earlier experiment; could attach to any port | Deleted |
+| 6 | Installer netplan profile (`link-local`) competing with `mgmt-lan` | `00-installer-config.yaml` | Moved to backup, `netplan generate` |
+| 7 | storage-01: `192.168.50.12` on both `mgmt0` and `rail1` | Stale `netplan-enp5s0` profile attached to `rail1` | Deleted profile, `ip addr flush dev rail1`, disabled `systemd-networkd` |
+| 8 | Pinning service failed on eagle at boot (`status=2`) | Ran before `mlx4_core` created the sysfs files | Wait loop (up to 30 s) in `ExecStart` |
+| 9 | `ping eagle` failed on storage-01 | No cluster entries in `/etc/hosts` | Added the hosts block |
+| 10 | Kubernetes packages installed on storage-01 replaced `/etc/default/kubelet` | `Y` answered at the package configuration prompt | Rewrote the `--node-ip` line; later installs use `--force-confold` |
+| 11 | storage-01 got eagle's node IP | Both `--node-ip` lines ran on storage-01 | Rewrote with `.12`; commands now start with a hostname guard |
+| 12 | `nslookup kubernetes.default` → NXDOMAIN in a busybox pod | busybox `nslookup` ignores search domains | Full name `kubernetes.default.svc.cluster.local` resolves; DNS is fine |
+| 13 | `nvidia-device-plugin` CrashLoop/BackOff on storage-01 | DaemonSet ran on every node; storage-01 has no GPU | `nodeSelector: gpu=rtx3060` |
+| 14 | Headlamp token had no rights | The chart already owned a binding named `headlamp-admin` for its own account | Use the chart's `headlamp` account; deleted the extra account |
+| 15 | Admin tokens pasted into a chat | Token printed to the terminal | Recreated the `headlamp` service account (cancels all its tokens); tokens now written to files |
+| 16 | Headlamp warnings after every fix | The event list keeps one hour of history | Check current state with `kubectl get pods -A \| grep -v Running` |
+| 17 | storage-01 node exporter returned 0 ZFS/NFS metrics | `curl` ran right after the restart | Re-checked: 435 ZFS, 90 NFS server, 49 InfiniBand metrics |
+| 18 | `http://ubnvme:3002` failed from storage-01 (`000`) | `ubnvme` missing from storage-01's `/etc/hosts` | Works by IP (`200`); add the hosts block on storage-01 |
+| 19 | `claude` exited immediately | First launch right after an automatic update | Start again; `claude doctor` found no issue |
+| 20 | `kubectl … describe pod <pod-name>` failed | Placeholder typed literally (`<` `>` are shell redirections) | Commands now use exact names or label selectors (`-l app.kubernetes.io/name=…`) |
+| 21 | Grafana sidecar log: `OSError: [Errno 98] Address in use` | Both k8s-sidecar containers try to open the same health port in the shared pod network | Harmless: the sidecar still reloads dashboards/datasources (`200 OK`); pod `3/3` |
+| 22 | Imported dashboard: red triangles, "No data" | Panels referenced the old Grafana's data source UID `old-datasource-uid` | Replaced with the new data source UID `prometheus` in the JSON model |
+| 23 | `curl …/query?query=up{job="nvidia_gpu"}` → `parse error: unexpected "="` | curl treats `{ }` in a URL as a glob pattern | `curl -G … --data-urlencode 'query=…'` |
+| 24 | DCGM pod Running but no data in Prometheus; no `dcgm` scrape pool | ServiceMonitor `interval: 15s` with chart default `scrapeTimeout: 25s`; the operator **silently skips** a ServiceMonitor whose timeout exceeds its interval | Interval 30 s (chart default) in `~/dcgm-values.yaml`, `helm upgrade` |
+| 25 | Query `DCGM_FI_DEV_GPU_TEMP` empty | DCGM Exporter 4.x uses unit-suffixed names | `DCGM_FI_DEV_GPU_TEMP_CELSIUS`; list names with `count by (__name__) ({__name__=~"DCGM_.*"})` |
+| 26 | Every DCGM panel showed two "GPU 0" values during a GPU job | While a pod holds the GPU, DCGM adds `exported_pod`/`exported_namespace` labels, creating a second series | Queries wrapped in `max by (gpu) (…)` |
+| 27 | `gpu-burn: command not found` | `gpu-burn` was the test pod's name, not a program | Run the `kubectl run gpu-burn …` command (CUDA `nbody` sample) |
+
+

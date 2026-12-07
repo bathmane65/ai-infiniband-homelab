@@ -1,0 +1,6 @@
+# Stable name for HCA port 2 (Ethernet rail), matched by MAC (example MAC).
+[Match]
+MACAddress=02:00:00:00:20:02
+
+[Link]
+Name=rail1

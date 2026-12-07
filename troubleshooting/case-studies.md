@@ -1,0 +1,96 @@
+# Troubleshooting Case Studies
+
+Real incidents from building this lab, written as **Symptom → Investigation → Root cause → Fix → Lesson**. The full incident log (27 entries) is in [`incident-log.md`](incident-log.md).
+
+---
+
+## 1. The ServiceMonitor that Prometheus silently ignored
+
+**Symptom.** NVIDIA DCGM Exporter was deployed with Helm. The pod was `1/1 Running` on the GPU node, but Prometheus had no GPU metrics: the query returned `"result":[]`.
+
+**Investigation.**
+
+1. Network first: from the Prometheus node, `curl http://<pod-ip>:9400/metrics` returned GPU temperature, so cross-node pod networking (Flannel) and the exporter were fine.
+2. Prometheus target list: `dcgm targets found: 0`.
+3. Was the ServiceMonitor selected? `kubectl get prometheus -o jsonpath='{..serviceMonitorSelector}'` → `{}` (select all), so no label filter was hiding it.
+4. Did Prometheus build a scrape pool? `/api/v1/scrape_pools` → **no dcgm pool**, so the operator never turned the ServiceMonitor into config.
+5. ServiceMonitor spec: `interval: 15s`, `scrapeTimeout: 25s`.
+
+**Root cause.** A scrape timeout longer than the scrape interval is invalid. The Prometheus Operator **rejects such a ServiceMonitor without any visible error** in the resource. The 15 s interval came from a values override; the chart default (30 s / 25 s) was valid.
+
+**Fix.** `serviceMonitor.interval: 30s` and `helm upgrade`. The scrape pool `serviceMonitor/monitoring/dcgm-exporter/0` appeared within a minute.
+
+**Lesson.** When a ServiceMonitor "does nothing", check in order: selector labels → namespace selector → scrape pool exists → targets → target health. The operator's log is the only place an invalid ServiceMonitor is reported.
+
+---
+
+## 2. ConnectX-3 refusing InfiniBand mode
+
+**Symptom.** On one node, `echo ib > /sys/bus/pci/devices/…/mlx4_port1` failed with `Requested port type for port 1 is not supported on this HCA`. On the other node the same card worked.
+
+**Investigation.**
+
+1. Firmware query with `mstconfig` crashed with a **segmentation fault** (mstflint 4.33 on Ubuntu 26.04 with ConnectX-3).
+2. Ran mstflint **4.21 inside an Ubuntu 22.04 container** (`docker run --privileged -v /sys:/sys ubuntu:22.04`): the query worked.
+3. Result: `LINK_TYPE_P1 = ETH(2)`, `LINK_TYPE_P2 = ETH(2)`, left over from an earlier RoCE-only experiment.
+
+**Root cause.** The firmware was locked to Ethernet on both ports; the driver cannot override a firmware lock.
+
+**Fix.** `mstconfig set LINK_TYPE_P1=3 LINK_TYPE_P2=3` (VPI, auto-sense) from the container, reboot. The port type is then pinned by the driver (`port_type_array=1,2`) and a systemd unit that waits for the sysfs files before writing them.
+
+**Lesson.** On VPI adapters, check firmware link type before debugging the driver. Old tools in a container are a clean way around a broken distribution package.
+
+---
+
+## 3. A node lost its management address after a reboot
+
+**Symptom.** After a cold boot the GPU node had no `192.168.50.11`; Kubernetes marked it NotReady.
+
+**Investigation.**
+
+1. `ip -br link`: the 1GbE NIC was now `enp6s0`, not `enp5s0`. Adding the HCA had shifted PCI bus numbering.
+2. `nmcli con show`: the management profile was bound to the **old interface name**, and NetworkManager had auto-created "Wired connection 1" with DHCP on the renamed NIC.
+
+**Root cause.** Interface names derived from PCI position are not stable when hardware changes; the connection profile depended on that name.
+
+**Fix.** Systemd `.link` files naming interfaces by MAC (`mgmt0`, `rail1`); the management profile bound to the MAC; `no-auto-default=*` so NetworkManager never creates surprise profiles; installer netplan files removed so there is one configuration owner.
+
+**Lesson.** In any multi-NIC server, name interfaces by MAC (or by a property that does not move) before anything depends on them.
+
+---
+
+## 4. A duplicate management IP on a data rail
+
+**Symptom.** `ip -br addr` on the storage node showed `192.168.50.12` on both `mgmt0` and `rail1`.
+
+**Investigation.** `nmcli con show` listed a stale `netplan-enp5s0` profile generated from an old netplan file. After the rename, the old name `enp5s0` now belonged to the HCA's Ethernet port, so the profile attached the management address there.
+
+**Fix.** Deleted the profile, flushed the address (`ip addr flush dev rail1`), removed the netplan source, disabled `systemd-networkd`.
+
+**Lesson.** Two network managers on one host eventually disagree. Pick one (here NetworkManager) and remove the other's configuration.
+
+---
+
+## 5. LLM served on localhost only, then out of GPU memory
+
+**Symptom.** A new Open WebUI pod on the storage node could not list models from Ollama on the GPU node: `curl http://192.168.50.11:11434/api/tags` returned nothing.
+
+**Investigation.** On the GPU node, `ss -ltn | grep 11434` → `127.0.0.1:11434`. No `OLLAMA_HOST` was set in the systemd unit.
+
+**Fix.** Systemd drop-in `Environment="OLLAMA_HOST=192.168.50.11:11434"`: listening on the management network only, never on Wi-Fi.
+
+**Follow-up.** The first chat with a 24 GB model on the 12 GB RTX 3060 failed with `cudaMalloc failed: out of memory` while reserving compute buffers. Fix: `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_CONTEXT_LENGTH=8192`, `OLLAMA_GPU_OVERHEAD=512MB`, and smaller models for interactive use.
+
+**Lesson.** Check the listen address (`ss -ltn`) before the firewall. GPU memory planning includes the KV cache and compute buffers, not only the model file.
+
+---
+
+## 6. Two GPU series where there should be one
+
+**Symptom.** During a GPU load test every DCGM panel showed two "GPU 0" values: one live (62 °C), one stale (38 °C).
+
+**Root cause.** While a pod holds `nvidia.com/gpu`, DCGM Exporter adds `exported_pod` / `exported_namespace` labels. Prometheus treats the labelled and unlabelled metrics as different series.
+
+**Fix.** Aggregate in the queries: `max by (gpu) (DCGM_FI_DEV_GPU_TEMP_CELSIUS{…})`. The pod labels are kept for a separate "Pods using the GPU" table.
+
+**Lesson.** Know which labels an exporter adds dynamically; aggregate away the ones a panel does not need.
