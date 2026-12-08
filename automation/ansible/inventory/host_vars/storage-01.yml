@@ -1,0 +1,8 @@
+mgmt_ip: 192.168.50.12
+wifi_if: wlp6s0
+hca_pci: "0000:04:00.0"
+rail0_if: ibp4s0
+rail0_ip: 10.10.10.2
+rail1_ip: 10.10.20.2
+opensm_guid: "0x0000000000000000"   # port 1 GUID of this node (ibstat), example value
+hosts_col: 17

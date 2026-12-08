@@ -94,3 +94,41 @@ Real incidents from building this lab, written as **Symptom → Investigation �
 **Fix.** Aggregate in the queries: `max by (gpu) (DCGM_FI_DEV_GPU_TEMP_CELSIUS{…})`. The pod labels are kept for a separate "Pods using the GPU" table.
 
 **Lesson.** Know which labels an exporter adds dynamically; aggregate away the ones a panel does not need.
+
+---
+
+## 7. RDMA at a fifth of the link speed
+
+**Symptom.** With the DAC cables in, both InfiniBand ports were Active at QDR 4x (40 Gb/s), yet `ib_write_bw` measured 6.49 Gb/s, about a fifth of the expected 25-31 Gb/s.
+
+**Investigation.** Latency was 1.52 µs, normal for QDR, so the link and the subnet manager were healthy. 6.49 Gb/s is the ceiling of one PCIe Gen3 lane. `/sys/bus/pci/devices/<addr>/current_link_width` showed **x1** on both nodes against a card maximum of x8. Running InfiniBand and RoCE at the same time gave 2.46 + 4.10 = 6.56 Gb/s: the two ports share that single lane.
+
+**Root cause.** On this motherboard, every slot except the CPU-attached x16 slot runs PCIe 3.0 x1, and on the GPU node that x16 slot holds the GPU.
+
+**Decision.** Kept as is: the lab exists to learn fabric operations, and every tool behaves the same at x1. An M.2-to-PCIe x4 riser would lift the ceiling to about 25 Gb/s if ever needed.
+
+**Lesson.** When bandwidth is low but latency is normal, look at the host side: PCIe width and speed come before the fabric.
+
+---
+
+## 8. A documented fix that was never applied
+
+**Symptom.** None visible. The first `baseline.yml --check --diff` preview reported a change on the GPU node.
+
+**Root cause.** The Ollama drop-in held only `OLLAMA_HOST`. The memory settings recorded in case 5 as the fix had never reached the file.
+
+**Fix.** Applied through Ansible; a later preview returned `changed=0` on both nodes.
+
+**Lesson.** Documentation is not configuration. A dry-run diff against the documented state finds the gap between what was written down and what is running.
+
+---
+
+## 9. An exporter that lost a race at boot
+
+**Symptom.** After both nodes were restarted, Prometheus showed the storage node's node exporter DOWN: `connection refused`.
+
+**Root cause.** The exporter listens on the management address only. At boot it started before `mgmt0` had that address, failed with `bind: cannot assign requested address`, and systemd did not retry.
+
+**Fix.** A systemd drop-in, managed by `baseline.yml`: `After=network-online.target`, `Restart=on-failure`, `RestartSec=5`. `health.yml` now checks every node exporter directly.
+
+**Lesson.** A service bound to a specific address must wait for that address, or retry until it appears.

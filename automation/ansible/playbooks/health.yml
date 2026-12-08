@@ -1,0 +1,201 @@
+---
+# Lab health check - read-only, no sudo needed.
+#   ansible-playbook playbooks/health.yml
+# Prints PASS/FAIL per check and writes reports/health-<date>.txt on storage-01.
+# Exit code is non-zero when any check fails (usable later from n8n or cron).
+
+- name: Lab health check
+  hosts: lab
+  gather_facts: false
+  vars_files:
+    - vars/lab.yml
+  vars:
+    checks: []
+
+  tasks:
+    # ---------- all nodes ----------
+    - name: Management interface address
+      ansible.builtin.command: ip -br -4 addr show mgmt0
+      register: r_mgmt
+      changed_when: false
+      failed_when: false
+
+    - name: Default routes
+      ansible.builtin.command: ip -4 route show default
+      register: r_route
+      changed_when: false
+      failed_when: false
+
+    - name: HCA port types
+      ansible.builtin.command: cat /sys/bus/pci/devices/{{ hca_pci }}/mlx4_port1 /sys/bus/pci/devices/{{ hca_pci }}/mlx4_port2
+      register: r_ports
+      changed_when: false
+      failed_when: false
+
+    - name: Port-pinning service result
+      ansible.builtin.command: systemctl show -p Result --value mlx4-port-types.service
+      register: r_pin
+      changed_when: false
+      failed_when: false
+
+    - name: Tailscale
+      ansible.builtin.command: tailscale status --self=true --peers=false
+      register: r_ts
+      changed_when: false
+      failed_when: false
+
+    - name: Root filesystem usage
+      ansible.builtin.shell: set -o pipefail; df --output=pcent / | tail -1 | tr -dc '0-9'
+      args:
+        executable: /bin/bash
+      register: r_root
+      changed_when: false
+      failed_when: false
+
+    - name: Node exporter answering
+      ansible.builtin.command: curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://{{ mgmt_ip }}:9100/metrics
+      register: r_nodeexp
+      changed_when: false
+      failed_when: false
+
+    - name: Record common checks
+      ansible.builtin.set_fact:
+        checks: >-
+          {{ checks + [
+            {'name': 'mgmt0 has ' ~ mgmt_ip, 'ok': (mgmt_ip ~ '/24') in r_mgmt.stdout, 'detail': r_mgmt.stdout | default('') },
+            {'name': 'default route only via ' ~ wifi_if,
+             'ok': (r_route.stdout_lines | length > 0) and (r_route.stdout_lines | reject('search', 'dev ' ~ wifi_if ~ ' ') | list | length == 0),
+             'detail': r_route.stdout_lines | join(' | ') },
+            {'name': 'HCA port1=ib port2=eth', 'ok': r_ports.stdout_lines == ['ib', 'eth'], 'detail': r_ports.stdout_lines | join(',') },
+            {'name': 'mlx4-port-types.service succeeded', 'ok': r_pin.stdout == 'success', 'detail': r_pin.stdout },
+            {'name': 'tailscale up', 'ok': r_ts.rc == 0, 'detail': (r_ts.stdout_lines | first | default(r_ts.stderr)) },
+            {'name': 'root fs below ' ~ root_fs_max_pct ~ '%', 'ok': (r_root.stdout | int) < root_fs_max_pct, 'detail': r_root.stdout ~ '%' },
+            {'name': 'node exporter on ' ~ mgmt_ip ~ ':9100', 'ok': r_nodeexp.stdout == '200', 'detail': 'HTTP ' ~ r_nodeexp.stdout }
+          ] }}
+
+    # ---------- eagle (GPU node) ----------
+    - name: GPU node checks
+      when: inventory_hostname in groups['gpu']
+      block:
+        - name: Ollama listening on the management address
+          ansible.builtin.command: ss -ltn
+          register: r_ss
+          changed_when: false
+          failed_when: false
+
+        - name: GPU visible
+          ansible.builtin.command: nvidia-smi --query-gpu=name,temperature.gpu --format=csv,noheader
+          register: r_gpu
+          changed_when: false
+          failed_when: false
+
+        - name: Backup disk mounted
+          ansible.builtin.command: findmnt -n -o SOURCE /data
+          register: r_data
+          changed_when: false
+          failed_when: false
+
+        - name: Record GPU node checks
+          ansible.builtin.set_fact:
+            checks: >-
+              {{ checks + [
+                {'name': 'ollama on ' ~ mgmt_ip ~ ':11434 only', 'ok': ((mgmt_ip ~ ':11434') in r_ss.stdout) and ('0.0.0.0:11434' not in r_ss.stdout),
+                 'detail': r_ss.stdout_lines | select('search', ':11434') | join(' ') },
+                {'name': 'GPU visible (nvidia-smi)', 'ok': r_gpu.rc == 0, 'detail': r_gpu.stdout | default(r_gpu.stderr) },
+                {'name': '/data mounted', 'ok': r_data.rc == 0, 'detail': r_data.stdout }
+              ] }}
+
+    # ---------- storage-01 (control plane, storage, SM) ----------
+    - name: Control-plane node checks
+      when: inventory_hostname in groups['control_plane']
+      block:
+        - name: OpenSM service
+          ansible.builtin.command: systemctl is-active opensm@{{ opensm_guid }}
+          register: r_sm
+          changed_when: false
+          failed_when: false
+
+        - name: ZFS pool health
+          ansible.builtin.command: zpool status -x
+          register: r_zfs
+          changed_when: false
+          failed_when: false
+
+        - name: ZFS pool usage
+          ansible.builtin.command: zpool list -H -o capacity datapool
+          register: r_cap
+          changed_when: false
+          failed_when: false
+
+        - name: NFS server
+          ansible.builtin.command: systemctl is-active nfs-server
+          register: r_nfs
+          changed_when: false
+          failed_when: false
+
+        - name: Kubernetes nodes
+          ansible.builtin.command: kubectl get nodes --no-headers
+          register: r_nodes
+          changed_when: false
+          failed_when: false
+
+        - name: Pods not Running or Succeeded
+          ansible.builtin.command: kubectl get pods -A --no-headers --field-selector=status.phase!=Running,status.phase!=Succeeded
+          register: r_pods
+          changed_when: false
+          failed_when: false
+
+        - name: Record control-plane checks
+          ansible.builtin.set_fact:
+            checks: >-
+              {{ checks + [
+                {'name': 'opensm@' ~ opensm_guid ~ ' active', 'ok': r_sm.stdout == 'active', 'detail': r_sm.stdout },
+                {'name': 'ZFS pools healthy', 'ok': r_zfs.stdout == 'all pools are healthy', 'detail': r_zfs.stdout_lines | first | default(r_zfs.stderr) },
+                {'name': 'datapool below ' ~ pool_max_pct ~ '%', 'ok': (r_cap.stdout | replace('%', '') | int) < pool_max_pct, 'detail': r_cap.stdout },
+                {'name': 'NFS server active', 'ok': r_nfs.stdout == 'active', 'detail': r_nfs.stdout },
+                {'name': 'all Kubernetes nodes Ready',
+                 'ok': (r_nodes.rc == 0) and (r_nodes.stdout_lines | length > 0) and (r_nodes.stdout_lines | reject('search', ' Ready ') | list | length == 0),
+                 'detail': r_nodes.stdout_lines | map('regex_replace', '^(\S+)\s+(\S+).*$', '\1=\2') | join(' ') },
+                {'name': 'no pods outside Running/Succeeded', 'ok': (r_pods.rc == 0) and (r_pods.stdout_lines | length == 0),
+                 'detail': (r_pods.stdout_lines | length) ~ ' pod(s) ' ~ (r_pods.stdout_lines | map('regex_replace', '^(\S+)\s+(\S+)\s+\S+\s+(\S+).*$', '\1/\2:\3') | join(' ')) }
+              ] }}
+
+    # ---------- report ----------
+    - name: Show results
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }}  {{ item.name }}   ({{ item.detail }})"
+      loop: "{{ checks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+- name: Write report and set exit status
+  hosts: storage-01
+  gather_facts: false
+  tasks:
+    - name: Report file
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/../reports/health-{{ lookup('pipe', 'date +%F_%H%M') }}.txt"
+        mode: "0644"
+        content: |
+          Lab health report {{ lookup('pipe', 'date "+%F %H:%M %Z"') }}
+          {% for h in groups['lab'] %}
+
+          == {{ h }} ==
+          {% for c in hostvars[h].checks | default([]) %}
+          {{ 'PASS' if c.ok else 'FAIL' }}  {{ c.name }}   ({{ c.detail }})
+          {% endfor %}
+          {% if hostvars[h].checks is not defined %}
+          FAIL  host unreachable
+          {% endif %}
+          {% endfor %}
+
+    - name: Count failures
+      ansible.builtin.set_fact:
+        failed_checks: >-
+          {{ groups['lab'] | map('extract', hostvars) | map(attribute='checks', default=[{'ok': false}]) | flatten | rejectattr('ok') | list | length }}
+
+    - name: Overall result
+      ansible.builtin.assert:
+        that: failed_checks | int == 0
+        success_msg: "All checks passed"
+        fail_msg: "{{ failed_checks }} check(s) failed - see the report in reports/"

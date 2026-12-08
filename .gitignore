@@ -9,3 +9,6 @@ id_*
 .env
 *secret*.yaml
 *.tgz
+
+# Health reports contain Tailscale addresses and account names
+automation/ansible/reports/

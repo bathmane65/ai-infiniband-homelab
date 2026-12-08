@@ -1,0 +1,7 @@
+mgmt_ip: 192.168.50.11
+wifi_if: wlp7s0
+hca_pci: "0000:05:00.0"
+rail0_if: ibp5s0
+rail0_ip: 10.10.10.1
+rail1_ip: 10.10.20.1
+hosts_col: 16

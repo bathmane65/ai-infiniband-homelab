@@ -1,0 +1,26 @@
+# Name resolution for the whole lab (managed by baseline.yml)
+lab_hosts:
+  - {ip: 192.168.50.11, name: eagle}
+  - {ip: 192.168.50.12, name: storage-01}
+  - {ip: 192.168.50.20, name: ubnvme}
+  - {ip: 10.10.10.1, name: eagle-ib0}
+  - {ip: 10.10.10.2, name: storage-01-ib0}
+  - {ip: 10.10.20.1, name: eagle-ib1}
+  - {ip: 10.10.20.2, name: storage-01-ib1}
+
+# Diagnostic tools wanted on both nodes (no services added)
+base_packages:
+  - curl
+  - ca-certificates
+  - vim
+  - htop
+  - ethtool
+  - pciutils
+  - rdma-core
+  - infiniband-diags
+  - ibverbs-utils
+  - perftest
+
+# Health thresholds
+root_fs_max_pct: 85
+pool_max_pct: 80

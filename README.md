@@ -58,6 +58,7 @@ flowchart LR
 | **Remote access** | Tailscale (WireGuard) subnet router, no inbound ports on the home router |
 | **AI workloads** | Ollama on the GPU node, Open WebUI on Kubernetes with persistent storage, RAG embeddings on the GPU |
 | **Operations** | Full rebuild procedure, acceptance checks, incident log, documented design decisions |
+| **Automation** | Ansible control node; idempotent baseline playbook previewed with `--check --diff`; 23-check health playbook with a report and a failing exit status |
 
 ## Screenshots
 
@@ -72,10 +73,12 @@ flowchart LR
 | [`docs/architecture.md`](docs/architecture.md) | Architecture, design decisions, as-built configuration, operations, certification plan |
 | [`docs/install-procedure.md`](docs/install-procedure.md) | Bare metal to monitored GPU cluster in 15 phases, with checks after every step |
 | [`troubleshooting/case-studies.md`](troubleshooting/case-studies.md) | Selected incidents: symptom, investigation, root cause, fix, lesson |
-| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 27 issues met during the build |
+| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 33 issues met during the build |
 | [`kubernetes/`](kubernetes) | StorageClasses, local PVs on ZFS, Open WebUI deployment |
 | [`helm/`](helm) | Values for kube-prometheus-stack and DCGM Exporter |
 | [`grafana/`](grafana) | DCGM GPU dashboard (11 panels, pod attribution) and GPU telemetry dashboard |
+| [`results/`](results) | Fabric bring-up and RDMA baselines: InfiniBand vs RoCE, PCIe bottleneck analysis |
+| [`automation/ansible/`](automation/ansible) | Inventory, `baseline.yml` (configuration as code), `health.yml` (acceptance checks) |
 | [`fabric/`](fabric) | mlx4 driver options, port-type pinning unit, OpenSM unit, interface naming, NetworkManager profiles |
 
 ## Highlights from the troubleshooting log
@@ -83,6 +86,8 @@ flowchart LR
 - **A ServiceMonitor the Prometheus Operator silently skipped**: scrape timeout longer than the interval. Found by walking selector → scrape pool → target. ([case 1](troubleshooting/case-studies.md#1-the-servicemonitor-that-prometheus-silently-ignored))
 - **ConnectX-3 firmware locked to Ethernet**, while the distribution's firmware tool crashed: solved with an older `mstflint` in a container. ([case 2](troubleshooting/case-studies.md#2-connectx-3-refusing-infiniband-mode))
 - **A node that lost its IP after a reboot** because adding a card renamed its NIC: solved with MAC-based naming. ([case 3](troubleshooting/case-studies.md#3-a-node-lost-its-management-address-after-a-reboot))
+
+- **RDMA at 6.5 Gb/s on a 40 Gb/s QDR link**: normal latency ruled out the fabric; `/sys` showed both HCAs at PCIe x1, and loading both rails at once proved they share one lane. ([case 7](troubleshooting/case-studies.md#7-rdma-at-a-fifth-of-the-link-speed))
 
 ## Roadmap
 
@@ -92,7 +97,8 @@ flowchart LR
 - [x] ZFS + NFS storage, CSI driver, local PVs
 - [x] kube-prometheus-stack + DCGM Exporter + Grafana dashboards
 - [x] Tailscale remote access; Open WebUI on Kubernetes
-- [ ] InfiniBand link bring-up, SM election, perftest baselines (QSFP DACs)
+- [x] InfiniBand and RoCE link bring-up, perftest baselines ([results](results/fabric-bringup-2026-12-08.md))
+- [x] Ansible: idempotent baseline, drift detection, 23 automated health checks ([automation/ansible](automation/ansible))
 - [ ] NFS over RDMA and an `nfs-rdma` StorageClass
 - [ ] RDMA for pods: RDMA shared device plugin, Multus, IPoIB CNI
 - [ ] Alertmanager notifications; host firewalls
@@ -106,7 +112,7 @@ flowchart LR
 | InfiniBand networking | 30% | Rail 0: SM, LIDs/GUIDs, IPoIB, MTU, link bring-up |
 | Spectrum networking | 30% | NVIDIA Air (Cumulus/NVUE); rail 1 for host-side RoCE |
 | Troubleshooting tools | 20% | `ibstat`, `ibnetdiscover`, `perfquery`, `ibdiagnet`, perftest, fault drills |
-| Automation & configuration | 10% | Scripts, Helm, declarative manifests |
+| Automation & configuration | 10% | Ansible playbooks, scripts, Helm, declarative manifests |
 | Kubernetes integration | 5% | GPU scheduling, DCGM, RDMA device plugin (next) |
 | AI data-center design | 5% | This documentation |
 

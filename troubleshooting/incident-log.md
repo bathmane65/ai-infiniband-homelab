@@ -32,5 +32,9 @@ Every issue met while building the lab, in order. Selected cases are written up 
 | 25 | Query `DCGM_FI_DEV_GPU_TEMP` empty | DCGM Exporter 4.x uses unit-suffixed names | `DCGM_FI_DEV_GPU_TEMP_CELSIUS`; list names with `count by (__name__) ({__name__=~"DCGM_.*"})` |
 | 26 | Every DCGM panel showed two "GPU 0" values during a GPU job | While a pod holds the GPU, DCGM adds `exported_pod`/`exported_namespace` labels, creating a second series | Queries wrapped in `max by (gpu) (…)` |
 | 27 | `gpu-burn: command not found` | `gpu-burn` was the test pod's name, not a program | Run the `kubectl run gpu-burn …` command (CUDA `nbody` sample) |
-
-
+| 28 | Ansible `-K` timed out: `Timed out waiting for become success or become password prompt` | Ubuntu's default sudo is sudo-rs, which wraps Ansible's password prompt in its own | `become_exe = sudo.ws` (classic sudo, still installed) in `ansible.cfg` |
+| 29 | First baseline preview wanted to rewrite every `/etc/hosts` lab line | Spacing differed per node (column 16 vs 17); content was correct | Per-node `hosts_col` variable; preview then reported `ok` |
+| 30 | Ollama drop-in held only `OLLAMA_HOST` | The documented GPU-memory settings (case 5) had never been written to the file | Applied by `baseline.yml`; drift is now caught by every preview |
+| 31 | storage-01 node exporter DOWN after a reboot (`bind: cannot assign requested address`) | Bound to the management IP before `mgmt0` had it; no retry | Drop-in `After=network-online.target`, `Restart=on-failure`; health check added |
+| 32 | RDMA write 6.49 Gb/s on a QDR link | Both ConnectX-3 cards in PCIe 3.0 x1 slots | Documented (case 7); the GPU node's only x16 slot holds the GPU |
+| 33 | RoCE GID table lists v1 entries only | ConnectX-3 (non-Pro) supports RoCE v1 in hardware | v1 works back to back; RoCE v2 needs ConnectX-3 Pro / ConnectX-4+ |

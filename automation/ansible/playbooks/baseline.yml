@@ -1,0 +1,148 @@
+---
+# Lab baseline - the common configuration from the install procedure, as code.
+# ALWAYS preview first (changes nothing):
+#   ansible-playbook playbooks/baseline.yml -K --check --diff
+# Then apply:
+#   ansible-playbook playbooks/baseline.yml -K
+# On an already-built lab the expected result is "changed=0".
+
+- name: Lab baseline
+  hosts: lab
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/lab.yml
+
+  handlers:
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+      changed_when: true
+
+    - name: Rebuild initramfs
+      ansible.builtin.command: update-initramfs -u
+      changed_when: true
+
+    - name: Reload NetworkManager
+      ansible.builtin.systemd_service:
+        name: NetworkManager
+        state: reloaded
+
+    - name: Restart Ollama
+      ansible.builtin.systemd_service:
+        name: ollama
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart node exporter
+      ansible.builtin.systemd_service:
+        name: prometheus-node-exporter
+        state: restarted
+        daemon_reload: true
+
+  tasks:
+    # ---------- name resolution ----------
+    - name: Lab names in /etc/hosts (one line per name, no duplicates)
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^\S+\s+{{ item.name | regex_escape }}\s*$'
+        line: "{{ ('%-' ~ hosts_col ~ 's%s') | format(item.ip, item.name) }}"
+      loop: "{{ lab_hosts }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # ---------- packages ----------
+    - name: Diagnostic packages
+      ansible.builtin.apt:
+        name: "{{ base_packages }}"
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+
+    # ---------- networking ----------
+    - name: NetworkManager never creates automatic profiles
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/no-auto-default.conf
+        content: "[main]\nno-auto-default=*\n"
+        mode: "0644"
+      notify: Reload NetworkManager
+
+    # ---------- Kubernetes prerequisites ----------
+    - name: Kernel modules for Kubernetes
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: "overlay\nbr_netfilter\n"
+        mode: "0644"
+
+    - name: Kernel settings for Kubernetes
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-k8s.conf
+        content: "net.bridge.bridge-nf-call-iptables=1\nnet.bridge.bridge-nf-call-ip6tables=1\nnet.ipv4.ip_forward=1\n"
+        mode: "0644"
+      notify: Reload sysctl
+
+    # ---------- ConnectX-3 port types ----------
+    - name: mlx4 driver option (port 1 InfiniBand, port 2 Ethernet)
+      ansible.builtin.copy:
+        dest: /etc/modprobe.d/mlx4.conf
+        content: "options mlx4_core port_type_array=1,2\n"
+        mode: "0644"
+      notify: Rebuild initramfs
+
+    - name: Port-pinning service enabled
+      ansible.builtin.systemd_service:
+        name: mlx4-port-types.service
+        enabled: true
+
+    # ---------- eagle: Ollama ----------
+    - name: Ollama settings (management network, one model, 8k context, VRAM reserve)
+      when: inventory_hostname in groups['gpu']
+      block:
+        - name: Ollama drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/ollama.service.d
+            state: directory
+            mode: "0755"
+
+        - name: Ollama drop-in
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/ollama.service.d/override.conf
+            mode: "0644"
+            content: |
+              [Service]
+              Environment="OLLAMA_HOST={{ mgmt_ip }}:11434"
+              Environment="OLLAMA_MAX_LOADED_MODELS=1"
+              Environment="OLLAMA_CONTEXT_LENGTH=8192"
+              Environment="OLLAMA_GPU_OVERHEAD=536870912"
+          notify: Restart Ollama
+
+    # ---------- storage-01: node exporter on the management address ----------
+    - name: Node exporter bound to the management address
+      when: inventory_hostname in groups['control_plane']
+      ansible.builtin.copy:
+        dest: /etc/default/prometheus-node-exporter
+        content: "ARGS=\"--web.listen-address={{ mgmt_ip }}:9100\"\n"
+        mode: "0644"
+      notify: Restart node exporter
+
+    - name: Node exporter waits for the network and retries (survives boot order)
+      when: inventory_hostname in groups['control_plane']
+      block:
+        - name: Node exporter drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/prometheus-node-exporter.service.d
+            state: directory
+            mode: "0755"
+
+        - name: Node exporter drop-in
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/prometheus-node-exporter.service.d/override.conf
+            mode: "0644"
+            content: |
+              [Unit]
+              Wants=network-online.target
+              After=network-online.target
+
+              [Service]
+              Restart=on-failure
+              RestartSec=5
+          notify: Restart node exporter
