@@ -38,3 +38,13 @@ Every issue met while building the lab, in order. Selected cases are written up 
 | 31 | storage-01 node exporter DOWN after a reboot (`bind: cannot assign requested address`) | Bound to the management IP before `mgmt0` had it; no retry | Drop-in `After=network-online.target`, `Restart=on-failure`; health check added |
 | 32 | RDMA write 6.49 Gb/s on a QDR link | Both ConnectX-3 cards in PCIe 3.0 x1 slots | Documented (case 7); the GPU node's only x16 slot holds the GPU |
 | 33 | RoCE GID table lists v1 entries only | ConnectX-3 (non-Pro) supports RoCE v1 in hardware | v1 works back to back; RoCE v2 needs ConnectX-3 Pro / ConnectX-4+ |
+| 34 | `kubectl exec -l …` → `unknown shorthand flag: 'l'` | `kubectl exec` does not take a label selector | Use the pod name or `deploy/<name>` |
+| 35 | Rule and route checks showed old state right after an apply | The operator and config reloader take more than 45 s | Wait and re-check; compare with `/etc/alertmanager/config_out/alertmanager.env.yaml` |
+| 36 | Slack webhook URL visible in a screenshot | The app page shows the full URL in a sample `curl` | Webhook deleted and re-added (new URL), stored with `read -s` |
+| 37 | n8n production webhook `404 … not registered` | Workflow saved but not published; a browser sends `GET` to a `POST` webhook | Publish confirmed in its version dialog; test with `curl -X POST` |
+| 38 | `/invite @Lab Assistant` posted as plain text | Typed without the leading `/` | Channel → *Add agents and apps to this channel* |
+| 39 | AI triage message empty | The model "thinks" by default; the reasoning used the token budget | `think: false`, `num_predict: 400` |
+| 40 | AI triage stated InfiniBand state 1 = "operational", wrong `ibstat` syntax, wrong unit name | Small model answering from memory | Lab facts and per-alert command lists in the prompt (grounding) |
+| 41 | Real alerts reached n8n but not the direct Slack receiver | Once a child route matches, the top-level receiver is not used | Catch-all Slack route at the end; checked with `amtool config routes test` |
+| 42 | n8n footer link kept appearing | The option *Include Link to Workflow* is on by default when added | Switched off, workflow re-published |
+| 43 | Python one-liners failed with `SyntaxError: unexpected character after line continuation character` | Escaped quotes inside an f-string in a shell one-liner | Quoted heredoc (`python3 - <<'EOF'`) |

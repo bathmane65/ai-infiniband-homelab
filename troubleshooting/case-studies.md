@@ -132,3 +132,31 @@ Real incidents from building this lab, written as **Symptom â†’ Investigation â†
 **Fix.** A systemd drop-in, managed by `baseline.yml`: `After=network-online.target`, `Restart=on-failure`, `RestartSec=5`. `health.yml` now checks every node exporter directly.
 
 **Lesson.** A service bound to a specific address must wait for that address, or retry until it appears.
+
+---
+
+## 10. Alerts that reached the AI but not the humans
+
+**Symptom.** In the end-to-end test (node exporter stopped on purpose), the AI triage message arrived in Slack, but the red `[FIRING]` message from Alertmanager never came. Alertmanager logged no error.
+
+**Investigation.** No error meant no failed delivery: the Slack receiver was never selected. `amtool config routes test alertname=LabTargetDown` inside the Alertmanager pod returned only `n8n-triage`.
+
+**Root cause.** The n8n route matched every alert with `continue: true`. `continue` only makes Alertmanager evaluate the **sibling** routes; once any child route has matched, the top-level default receiver is not used. The only siblings were the `Watchdog` and `InfoInhibitor` null routes.
+
+**Fix.** A catch-all `slack-lab` route as the last child. `amtool` then returned `n8n-triage,slack-lab`, and a repeat of the test produced the red alert, the AI triage and the green recovery.
+
+**Lesson.** Test routing with `amtool config routes test` before waiting for a real alert. A route tree is code: it needs a test, not only a review.
+
+---
+
+## 11. Grounding a small local model for alert triage
+
+**Goal.** Each alert gets a short "likely cause and three first checks" message from a local LLM (gemma4, about 7 GB, on the lab GPU), so no lab data leaves the house.
+
+**What went wrong, version by version.**
+- v1: empty answer. The model "thinks" before answering; the hidden reasoning used the whole token budget. Fix: `think: false`.
+- v2: confident but wrong. It described InfiniBand port state 1 as operational (1 is Down) and suggested `ibstat -p 1`.
+- v3: after adding reference facts and real service names, the cause and first check were right, but it still proposed `ibstat` for a node-exporter alert, ignoring an instruction not to.
+- v5: the prompt builder now passes **only the commands that match the alert type**. Result: three correct checks, most direct first (`systemctl status prometheus-node-exporter`).
+
+**Lesson.** With small models, controlling what goes into the prompt works better than adding instructions. The output is still advice: every message ends with "Verify before acting."

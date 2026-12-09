@@ -1,0 +1,63 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: lab-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: lab.rules
+      rules:
+        - alert: LabTargetDown
+          expr: |
+            up{job=~"node_exporter|nvidia_gpu|dcgm-exporter", instance!~"192.168.50.20:.+"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.job }} on {{ $labels.instance }} is down"
+            description: "Prometheus has not been able to scrape {{ $labels.instance }} (job {{ $labels.job }}) for 2 minutes."
+        - alert: InfiniBandPortDown
+          expr: |
+            node_infiniband_state_id != 4
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.device }} port {{ $labels.port }} on {{ $labels.instance }} is not Active"
+            description: "Port state is {{ $value }} (4 = Active). Check the DAC cable, ibstat, and OpenSM on storage-01."
+        - alert: GPUHot
+          expr: |
+            max by (gpu) (DCGM_FI_DEV_GPU_TEMP_CELSIUS) > 80
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GPU {{ $labels.gpu }} at {{ $value }} °C"
+            description: "GPU temperature has been above 80 °C for 5 minutes."
+        - alert: RootFilesystemFull
+          expr: |
+            (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 > 85
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Root filesystem on {{ $labels.instance }} is {{ printf \"%.0f\" $value }}% full"
+            description: "Above 85% for 10 minutes. On eagle, check Ollama models (ollama list)."
+        - alert: DatapoolFull
+          expr: |
+            (1 - node_filesystem_avail_bytes{mountpoint="/datapool"} / node_filesystem_size_bytes{mountpoint="/datapool"}) * 100 > 80
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "datapool is {{ printf \"%.0f\" $value }}% full"
+            description: "ZFS performance drops when a pool is nearly full."
+        - alert: ZFSPoolDegraded
+          expr: |
+            node_zfs_zpool_state{state!="online"} == 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ZFS pool {{ $labels.zpool }} on {{ $labels.instance }} is {{ $labels.state }}"
+            description: "Run zpool status -x on storage-01."

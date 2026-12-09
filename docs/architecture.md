@@ -2,7 +2,7 @@
 title: "Home Lab — AI Compute, InfiniBand/RoCE Fabric & Kubernetes"
 subtitle: "Architecture, Configuration, Operations and Certification Lab — A to Z"
 author: "Athman Benhamena"
-date: "Revision 1.6 — 7 December 2026"
+date: "Revision 1.8 — 8 December 2026"
 ---
 
 # 1. Purpose of the Lab
@@ -26,10 +26,14 @@ The design principle is simple: **every network has exactly one job**, every int
 | Management network | 1GbE, Netgear 300 switch, `192.168.50.0/24`, no gateway |
 | Internet | Wi-Fi on each machine, home router `192.168.1.0/24` (DHCP) |
 | Data fabric | 2 × Mellanox ConnectX-3 VPI (`MCX354A-QCBT`), 2 × QSFP DAC, direct (no switch) |
-| Rail 0 | InfiniBand QDR (40 Gb/s), IPoIB `10.10.10.0/24` |
+| Rail 0 | InfiniBand QDR (40 Gb/s), IPoIB `10.10.10.0/24` — **links Active since 8 December 2026**; RDMA 6.5 Gb/s (PCIe x1 limit), 1.5 µs |
 | Rail 1 | Ethernet 10GbE, RoCE v1 (hardware) + Soft-RoCE v2, `10.10.20.0/24` |
 | Monitoring | **kube-prometheus-stack** in Kubernetes on storage-01 (Prometheus Operator, Prometheus, Grafana, Alertmanager), **DCGM Exporter** on eagle; nodes, GPU, ZFS, NFS, InfiniBand counters, Kubernetes |
 | Remote access | **Tailscale** tailnet on all three machines; subnet route `192.168.50.0/24` for Grafana, Headlamp and SSH from anywhere |
+| AI applications | Ollama on eagle (management network only); **Open WebUI in Kubernetes** on storage-01 (`http://192.168.50.12:30080`); **n8n** on storage-01 (`http://192.168.50.12:30678`) |
+| Automation | **Ansible** on storage-01 (`~/ansible`): `baseline.yml` (configuration as code, drift detection), `health.yml` (23 acceptance checks) |
+| Alerting | 6 lab rules → Alertmanager → **Slack `#lab-alerts`** (private workspace), plus **AI triage** by n8n with `gemma4` on eagle |
+| Public showcase | GitHub `bathmane65/ai-infiniband-homelab` (sanitized docs and configs) |
 | OS | Ubuntu 26.04.1 LTS on all three machines |
 
 ---
@@ -48,10 +52,10 @@ The design principle is simple: **every network has exactly one job**, every int
 | GPU | MSI GeForce RTX 3060 Ventus 2X 12 GB OC (driver 595.112.07, CUDA 13.2) |
 | 1GbE NIC | Realtek, MAC `02:00:00:00:50:11` → named `mgmt0` |
 | Wi-Fi | `wlp7s0` |
-| HCA | ConnectX-3 VPI `MCX354A-QCBT`, PCI `0000:05:00.0` (chipset slot) |
+| HCA | ConnectX-3 VPI `MCX354A-QCBT`, PCI `0000:05:00.0`, in a **PCIe 3.0 x1** slot (the only x16 slot holds the GPU) |
 | OS / kernel | Ubuntu 26.04.1 LTS, Linux 7.0.0-44-generic |
 | Power supply | Segotep GM850W (850 W) |
-| Workloads | Ollama, OptiX Cycles render agent (`blender-agent.py`), QLoRA fine-tuning, custom GPU exporter (`:9835`), **DCGM Exporter** pod (Kubernetes) |
+| Workloads | Ollama (bound to `192.168.50.11:11434`, one model loaded at a time), OptiX Cycles render agent (`blender-agent.py`), QLoRA fine-tuning, custom GPU exporter (`:9835`), **DCGM Exporter** pod (Kubernetes) |
 | Tailscale | `100.64.0.11` |
 
 ## 3.2 storage-01 — Storage server / Kubernetes control plane / Subnet Manager
@@ -59,15 +63,16 @@ The design principle is simple: **every network has exactly one job**, every int
 | Component | Detail |
 | :--- | :--- |
 | CPU / RAM | 12 threads, 30 GiB RAM (no swap) |
+| Motherboard | GIGABYTE B650 Eagle AX (AM5), same model as eagle; CPU x16 slot `PCIEX16` **free** |
 | Storage — OS | `nvme0n1` Kingston NV3 1 TB NVMe (`SNV3S1000G`), 915 GiB root |
 | Storage — data | `sda`, `sdb`: 2 × T-FORCE 1 TB SATA SSD, ZFS stripe `datapool` (~1.8 TB) — **2 identical SSDs planned**, to be attached as mirrors (RAID 10) |
 | GPU | None |
 | 1GbE NIC | MAC `02:00:00:00:50:12` → named `mgmt0` |
 | Wi-Fi | `wlp6s0` |
-| HCA | ConnectX-3 VPI `MCX354A-QCBT` (EC rev AA), PCI `0000:04:00.0`, PSID `MT_1090110018`, firmware 2.35.5100 |
+| HCA | ConnectX-3 VPI `MCX354A-QCBT` (EC rev AA), PCI `0000:04:00.0`, PSID `MT_1090110018`, firmware 2.35.5100, in a **PCIe 3.0 x1** slot |
 | OS | Ubuntu 26.04.1 LTS |
 | Power supply | Thermaltake Toughpower GT 850W |
-| Roles | Kubernetes control plane (schedulable), OpenSM (rail 0, priority 10), ZFS + NFS server, Headlamp, **monitoring stack** (Prometheus, Grafana, Alertmanager, kube-state-metrics; all pods pinned here), Docker (firmware-tool container), Helm |
+| Roles | Kubernetes control plane (schedulable), OpenSM (rail 0, priority 10), ZFS + NFS server, Headlamp, **monitoring stack** (Prometheus, Grafana, Alertmanager, kube-state-metrics; all pods pinned here), **Open WebUI** and **n8n** (namespace `apps`), **Ansible control node** (`~/ansible`), GitHub working copies (`~/showcase`), Docker (firmware-tool container), Helm |
 | Tailscale | `100.64.0.12` |
 
 ## 3.3 ubnvme — Portable management & monitoring station
@@ -79,7 +84,7 @@ The design principle is simple: **every network has exactly one job**, every int
 | Storage | 1 TB WD Green SN350 NVMe + 1 TB Kingston SNV3S1000G in USB enclosure (`/mnt/extnvme`) |
 | GPU | Integrated Radeon Vega 8 |
 | Network | 1GbE `enp1s0` (management), Wi-Fi `wlp2s0` (Internet) |
-| Roles | Node Exporter (Docker), Open WebUI, AnythingLLM, Codex CLI, **Claude Code** (`~/claude` on the ZFS pool), browser station for Grafana/Headlamp. **Not a Kubernetes node.** Prometheus and Grafana were moved off the laptop on 7 December 2026. |
+| Roles | Node Exporter (Docker), Open WebUI (being retired: replaced by the Kubernetes deployment on storage-01), AnythingLLM, Codex CLI, **Claude Code** (`~/claude` on the ZFS pool), browser station for Grafana/Headlamp. **Not a Kubernetes node.** Prometheus and Grafana were moved off the laptop on 7 December 2026. |
 | Tailscale | `100.64.0.20` |
 
 ## 3.4 Network hardware
@@ -87,7 +92,7 @@ The design principle is simple: **every network has exactly one job**, every int
 | Item | Detail |
 | :--- | :--- |
 | Management switch | Netgear 300 unmanaged Gigabit switch |
-| Data cables | 2 × 3 m QSFP passive copper DAC (`MC2206130-003`-compatible, QDR/40G) — **delivery 14 December 2026** |
+| Data cables | 2 × 3 m QSFP passive copper DAC (`MC2206130-003`-compatible, QDR/40G) — **installed 8 December 2026**; port 1 links at 40 (QDR), port 2 at 10 GbE |
 | Cabling rule | HCA port 1 ↔ port 1 (rail 0), port 2 ↔ port 2 (rail 1) |
 
 ## 3.5 Adapter capabilities and limits (ConnectX-3 `MCX354A-QCBT`)
@@ -96,7 +101,7 @@ The design principle is simple: **every network has exactly one job**, every int
 - **RoCE v1 only** in hardware. RoCEv2 requires ConnectX-3 Pro or later; this lab uses **Soft-RoCE** (`rdma_rxe`) to practise RoCEv2.
 - **End of life.** NVIDIA's MLNX_OFED dropped ConnectX-3 after the 4.9 LTS branch. The lab uses the inbox kernel drivers (`mlx4_core`, `mlx4_ib`, `mlx4_en`, `ib_ipoib`) and distribution `rdma-core`.
 - **Firmware tools.** `mstflint`/`mstconfig` 4.33 shipped with Ubuntu 26.04 **crash (segmentation fault)** on ConnectX-3. Use version 4.21 from an Ubuntu 22.04 container (Section 6.5).
-- **eagle PCIe slot.** The GPU occupies the CPU x16 slot; the HCA sits in a chipset slot that may be wired x4. At PCIe 3.0 x4 (~3.9 GB/s) both rails together roughly equal one QDR port. Check with `lspci -d 15b3: -vv | grep -E 'LnkCap|LnkSta'`.
+- **PCIe slots (measured 8 December 2026).** Both HCAs run at **PCIe 3.0 x1** (card maximum x8): `/sys/bus/pci/devices/<addr>/current_link_width` = 1. On the B650 Eagle AX every slot except `PCIEX16` runs PCIe 3.0 x1 (`PCIEX1_1`, `PCIEX1_2`, `PCIEX1_3`; the BIOS slot table wrongly lists one as x4). One Gen3 lane carries ~7.9 Gb/s raw, so RDMA peaks at **6.5 Gb/s**, shared by both ports. Latency, OpenSM, IPoIB, RoCE and every diagnostic tool are unaffected. Options if full bandwidth is ever needed: storage-01's card to its free `PCIEX16` slot (x8), and an M.2-to-PCIe x4 riser on eagle's chipset M.2 socket `M2C_SB` (Gen3 x4 ≈ 25 Gb/s). Decision: keep x1, the lab is for learning.
 
 ---
 
@@ -110,7 +115,7 @@ The design principle is simple: **every network has exactly one job**, every int
 | Management / Kubernetes | 1GbE copper, Netgear 300 | `192.168.50.0/24` | SSH, Grafana/Prometheus, Open WebUI → Ollama, Kubernetes API, node and pod traffic. **No gateway.** |
 | Rail 0 (lab) | QSFP DAC, port 1 | `10.10.10.0/24` | InfiniBand: subnet manager, IPoIB, RDMA verbs, NFS over RDMA |
 | Rail 1 (lab) | QSFP DAC, port 2 | `10.10.20.0/24` | Ethernet 10GbE: RoCE v1, Soft-RoCE v2, PFC / jumbo frames |
-| Tailnet (overlay) | Tailscale over the Internet | `100.64.0.0/10` + subnet route `192.168.50.0/24` | Remote access to the management network (Grafana, Headlamp, SSH). No ports opened on the home router. |
+| Tailnet (overlay) | Tailscale over the Internet | `100.64.0.0/10` + subnet route `192.168.50.0/24` | Remote access to the management network (Grafana, Headlamp, SSH) when the owner is away. No ports opened on the home router. |
 
 ## 4.2 Topology
 
@@ -192,11 +197,18 @@ Keep Ubuntu's default `127.0.0.1` / `127.0.1.1` / `::1` lines at the top. No lin
 | Monitoring runs **in Kubernetes on storage-01** (kube-prometheus-stack), not on ubnvme | Monitoring must live on an always-on node, not on a laptop. The Prometheus Operator + ServiceMonitor model is how NVIDIA documents GPU and network monitoring (GPU Operator, Network Operator), so it is also exam practice. |
 | Monitoring data on **local ZFS volumes** (`local-zfs` StorageClass, static PVs) instead of NFS | Prometheus TSDB on NFS is unsupported and risky (locking, fsync). Local PVs on `datapool/monitoring` keep the data on the pool with ZFS compression. |
 | **DCGM Exporter** for GPU metrics | NVIDIA's official exporter (deployed by the GPU Operator); metrics are mapped to the pod using the GPU. The older custom exporter on `:9835` stays as a fallback. |
+| **Open WebUI in Kubernetes on storage-01**, Ollama stays on eagle | The front end must be reachable when the laptop is away and its chats must live on the pool; the GPU node keeps its RAM and VRAM for models. |
+| Public GitHub showcase separate from the working lab | Only sanitized files are published; identifiers, secrets and schedule never leave the lab. |
 | **Tailscale** for remote access | WireGuard-based, no port forwarding, free for personal use; one subnet route exposes the management network to the owner's devices only. |
 | ZFS stripe now, mirrors later | Lab data is not sensitive; full 1.8 TB now. Two identical SSDs will be attached to give RAID 10 without moving data. |
 | Headlamp as the Kubernetes web UI | The classic Kubernetes Dashboard is archived; Headlamp is its official successor. |
 | Claude Code on ubnvme, working in `~/claude` on the pool | ubnvme is the admin station (not a cluster node); everything the agent writes lands on storage-01's ZFS pool. |
-| Hostname guard at the top of every command block | Commands ran on the wrong machine several times; the guard stops a block on the wrong node. |
+| Hostname guard at the top of every command block | Commands ran on the wrong machine several times. The guard is now an `if … then … else echo STOP; fi` block, so nothing runs on the wrong node (the earlier `\|\| echo STOP` form only printed a warning). |
+| **Ansible** for configuration and health checks, run from storage-01 | The documented configuration becomes code: a dry run (`--check --diff`) shows any drift. The first preview found a documented fix that had never been applied (troubleshooting 35). |
+| Alerts go **directly** from Alertmanager to Slack; n8n is an extra path | Notifications must not depend on the automation tool. If n8n or Ollama is down, alerts still arrive. |
+| AI triage with a **local** model (`gemma4` on eagle), grounded per alert | No lab data leaves the house. A small model is only reliable when its prompt holds the facts it needs: n8n gives it the commands that match each alert. |
+| Secrets only in Kubernetes secrets or n8n's encrypted store | Webhook URL, bot token and keys never appear in values files, manifests or the public repository. |
+| HCAs stay in PCIe x1 slots | Full bandwidth would need a riser on eagle; the exam topics need working links, not peak throughput. |
 
 ---
 
@@ -354,14 +366,14 @@ Docker (`docker.io`) is installed on storage-01 for this purpose.
 | Subnet manager | `sminfo` (storage-01) | `SMINFO_MASTER`, priority 10 |
 | Peer | `ibnetdiscover` | Other host's port 1 GUID |
 | IP | `ping eagle-ib0` / `ping storage-01-ib0` | Replies, MTU 65520 |
-| Bandwidth | `ib_write_bw -d mlx4_0 -i 1` (server) / `... storage-01-ib0` (client) | ~3–4 GB/s (QDR), limited by eagle's PCIe slot width |
-| Latency | `ib_write_lat -d mlx4_0 -i 1` | Low single-digit µs |
+| Bandwidth | `ib_write_bw -d ibp5s0 -i 1 -F --report_gbits` (server, eagle) / `ib_write_bw -d ibp4s0 -i 1 -F --report_gbits 10.10.10.1` (client) | **6.49 Gb/s** measured (PCIe 3.0 x1 limit; QDR alone would give ~25–31 Gb/s) |
+| Latency | `ib_write_lat -d ibp5s0 -i 1 -F` / `ib_write_lat -d ibp4s0 -i 1 -F 10.10.10.1` | **1.52 µs** average measured |
 
-Note: the RDMA device name may differ from `mlx4_0` on Ubuntu 26.04 — check with `ibv_devices` or `rdma link`.
+On Ubuntu 26.04 the RDMA device is renamed after its network interface: **`ibp4s0`** (storage-01) and **`ibp5s0`** (eagle), not `mlx4_0`. `-d` takes these names (`ibv_devices`, `rdma link`).
 
 ## 7.2 Rail 1 — Ethernet / RoCE
 
-- **RoCE v1 (hardware):** test with `ib_write_bw -R` between `10.10.20.1` and `10.10.20.2`; check GIDs with `ibv_devinfo -v`.
+- **RoCE v1 (hardware):** `ib_write_bw -d ibp4s0 -i 2 -R -F --report_gbits 10.10.20.1` (`-R` = `rdma_cm`, which picks the GID from the IP). The GID table (`/sys/class/infiniband/<dev>/ports/2/gids/N`, type in `gid_attrs/types/N`) holds **RoCE v1 entries only**: index 0 = IPv6 link-local derived from the MAC (EUI-64: insert `ff:fe`, flip bit 7 of the first byte, `02` → `00`), index 1 = IPv4-mapped `::ffff:0a0a:1402` (`10.10.20.2`).
 - **RoCEv2 (Soft-RoCE):**
 
 ```bash
@@ -386,6 +398,24 @@ Before the DACs arrive, Soft-RoCE can be practised over the 1GbE network (`netde
 3. Set IPoIB to datagram mode on one side → MTU mismatch symptoms.
 4. Pull a DAC during `ib_write_bw` → watch error counters with `perfquery`.
 5. Run `ibdiagnet` before and after each drill.
+
+## 7.4 Baselines (8 December 2026, first traffic on the DACs)
+
+| Test | Result |
+| :--- | :--- |
+| Rail 0 InfiniBand link | Active, QDR 4x (40 Gb/s), LID 1 ↔ 2 via OpenSM |
+| Rail 1 Ethernet link | Active, 10 GbE, MTU 9000 verified end to end (`ping -M do -s 8972 10.10.20.1`) |
+| IPoIB | Connected mode, MTU 65520, 0.12 ms ping (first packet 3 ms: path record query to OpenSM) |
+| RDMA write, InfiniBand | 6.49 Gb/s (PCIe Gen3 x1 limit), latency 1.52 µs avg, 99.9 % 2.24 µs |
+| RDMA write, RoCE v1 | 6.49 Gb/s, latency 1.70 µs avg, 99.9 % 5.13 µs |
+| Both rails together | 2.46 + 4.10 = 6.56 Gb/s: the two ports share one PCIe lane |
+| Root cause of the bandwidth cap | Both cards in PCIe 3.0 x1 slots (Section 3.5) |
+
+**How the cap was isolated:** latency normal for QDR, so the link was healthy; bandwidth matched one Gen3 lane; `/sys/bus/pci/devices/<addr>/current_link_width` = 1 on both nodes (`max_link_width` = 8); both rails at once summed to one rail; the motherboard manual confirmed the x1 wiring.
+
+**InfiniBand vs RoCE on the same card:** RoCE has no LIDs (no subnet manager on Ethernet) and addresses peers by GID; Ethernet is lossy by design, so its tail latency is higher. A switched RoCE fabric needs PFC and ECN/DCQCN; InfiniBand's credit-based flow control is lossless by design.
+
+Spreadsheet copy: *Fabric Bring-up Results – Dec 8 2026* (Claude Sheet) and `Fabric Bring-up Results 2026-12-08.xlsx`. Public copy: `results/fabric-bringup-2026-12-08.md` in the GitHub showcase.
 
 ---
 
@@ -415,6 +445,7 @@ sudo zpool create -o ashift=12 -o autotrim=on -O compression=zstd -O atime=off -
 | `datapool/datasets` | `/datapool/datasets` | Training / AI datasets (NFS over RDMA later) |
 | `datapool/backups` | `/datapool/backups` | Second copy of eagle `/data` backups |
 | `datapool/claude` | `/datapool/claude` | Claude outputs and lab documents; mounted on ubnvme as `~/claude` |
+| `datapool/openwebui` | `/datapool/openwebui` | Local PV for Open WebUI (10 Gi): users, chats, documents. Not exported. |
 | `datapool/monitoring` | `/datapool/monitoring` | Local PVs: `prometheus/` (50 Gi, owner `1000:2000`), `alertmanager/` (2 Gi, `1000:2000`), `grafana/` (5 Gi, `472:472`). Not exported. |
 
 **Planned conversion to mirrors (RAID 10).** When two more identical T-FORCE 1 TB SSDs arrive, attach one to each existing disk. Each disk becomes a two-way mirror; the pool becomes `mirror-0` + `mirror-1` with ~1.8 TB usable, without moving data:
@@ -590,7 +621,7 @@ Health check: the event list is history (kept 1 hour). Current state: `kubectl g
 
 ## 9.6 Next phases
 
-1. `nfs-rdma` StorageClass on rail 0 after the DACs.
+1. `nfs-rdma` StorageClass on rail 0 (rail 0 is up since 8 December 2026).
 2. RDMA for pods: RDMA shared device plugin (vendor `15b3`, device `1003`), Multus, IPoIB CNI, `ib_write_bw` between pods.
 3. Optional: ubnvme as a tainted third node (`lab=laptop:NoSchedule`).
 
@@ -620,10 +651,11 @@ Since 7 December 2026 monitoring runs **inside Kubernetes** with **kube-promethe
 
 | Component | Version / setting |
 | :--- | :--- |
-| Helm chart | `prometheus-community/kube-prometheus-stack`, release `kps`, namespace `monitoring`, values `~/kps-values.yaml` (storage-01) |
+| Helm chart | `prometheus-community/kube-prometheus-stack` **94.5.0**, release `kps` (revision 4), namespace `monitoring`. Upgrades always pin the version and stack the values: `-f ~/kps-values-current.yaml -f ~/kps-alerting.yaml` |
 | Prometheus | v3.16.0, NodePort **30090**, retention **90 d**, 50 Gi local PV, all `*SelectorNilUsesHelmValues: false` (selects every ServiceMonitor/PodMonitor/rule in the cluster) |
 | Prometheus Operator / config reloader | v0.95.2 |
-| Alertmanager | v0.35.1, NodePort **30903**, 2 Gi local PV (no receivers yet) |
+| Alertmanager | v0.35.1, NodePort **30903**, 2 Gi local PV; receivers `slack-lab` (Slack) and `n8n-triage` (webhook); values `~/kps-alerting.yaml` (Section 10.11) |
+| Alert rules | PrometheusRule `monitoring/lab-alerts`, 6 rules, manifest `~/lab-alerts.yaml` (Section 10.11) |
 | Grafana | 13.3.2, NodePort **30300**, 5 Gi local PV, admin credentials from secret `monitoring/grafana-admin` |
 | kube-state-metrics | Chart sub-component (`kps-kube-state-metrics`). The standalone release in `kube-system` was uninstalled. |
 | Disabled chart parts | `nodeExporter` (hosts run their own), `kubeControllerManager`, `kubeScheduler`, `kubeEtcd`, `kubeProxy` (kubeadm binds them to localhost) |
@@ -660,7 +692,7 @@ ZFS panels (unchanged): pool health `node_zfs_zpool_state{zpool="datapool", stat
 
 | Service | Port | Notes |
 | :--- | :--- | :--- |
-| Open WebUI | 3000 (internal 8080) | Uses Ollama on eagle `:11434` |
+| Open WebUI | 3000 (internal 8080) | Old copy, to be removed after the Kubernetes deployment is confirmed (Section 10.8) |
 | AnythingLLM | 3001 | RAG indexing |
 | Node Exporter | 9100 | Only remaining service of `~/monitoring-stack/` (Prometheus and Grafana containers removed; volumes kept). Do not run `docker compose up -d` there until the two services are deleted from `docker-compose.yml`. |
 
@@ -688,19 +720,184 @@ Remote checks: Grafana dashboards, Headlamp, `ssh athman@storage-01`, `kubectl g
 
 Use: `cd ~/claude && claude` for interactive work; `claude -p "…"` for scripted tasks (cron). Cloud scheduled tasks cannot reach the lab network. If `claude` exits immediately after an update, start it again; `claude doctor` checks the installation.
 
+## 10.8 AI applications: Ollama and Open WebUI
+
+Since 7 December 2026 the chat front end runs **in Kubernetes on storage-01** and talks to Ollama on eagle over the management network. The laptop copy of Open WebUI is being retired.
+
+```text
+ browser (LAN or tailnet)                storage-01 (always on)                     eagle (GPU)
+ http://192.168.50.12:30080  ──────▶  Open WebUI pod (ns apps, NodePort 30080) ──▶  Ollama 192.168.50.11:11434
+                                        data: local PV on datapool/openwebui          models on nvme0n1 (~123 GB)
+```
+
+**Ollama (eagle, outside Kubernetes)**: systemd drop-in `/etc/systemd/system/ollama.service.d/override.conf`:
+
+```ini
+[Service]
+Environment="OLLAMA_HOST=192.168.50.11:11434"
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_CONTEXT_LENGTH=8192"
+Environment="OLLAMA_GPU_OVERHEAD=536870912"
+```
+
+| Setting | Why |
+| :--- | :--- |
+| `OLLAMA_HOST=192.168.50.11:11434` | Listen on the management network only (it was `127.0.0.1`, unreachable from the cluster; never on Wi-Fi: Ollama has no authentication) |
+| `OLLAMA_MAX_LOADED_MODELS=1` | Switching models unloads the previous one, so two models never compete for 12 GB of VRAM |
+| `OLLAMA_CONTEXT_LENGTH=8192` | Smaller default KV cache; prevents out-of-memory on large models |
+| `OLLAMA_GPU_OVERHEAD=512 MiB` | VRAM kept free for the desktop session and compute buffers |
+
+The `ollama` command on eagle needs `export OLLAMA_HOST=192.168.50.11:11434` (in `~/.bashrc`). Tools on eagle that called `localhost:11434` must use the management address.
+
+**Open WebUI (storage-01, Kubernetes)**
+
+| Item | Value |
+| :--- | :--- |
+| Namespace | `apps` |
+| Image | `ghcr.io/open-webui/open-webui:main`, `Recreate` strategy, `nodeSelector kubernetes.io/hostname=storage-01` |
+| Storage | ZFS dataset `datapool/openwebui` → PV `apps-openwebui` (10 Gi, `local-zfs`, `Retain`) → PVC `openwebui-data` mounted at `/app/backend/data` |
+| Secret | `apps/openwebui-secret` (`WEBUI_SECRET_KEY`, random, never displayed) |
+| Backend | `OLLAMA_BASE_URL=http://192.168.50.11:11434` |
+| Resources | request 250m CPU / 1 Gi, limit 4 Gi memory; readiness probe `/health` |
+| URL | `http://192.168.50.12:30080` (management network or tailnet) |
+| Manifests | `~/openwebui-pv.yaml`, `~/openwebui.yaml` on storage-01 |
+| Admin | First account created is the admin; new sign-ups to be disabled |
+| RAG embeddings | Planned: engine Ollama, model `bge-m3` (runs on eagle's GPU, keeps the pod small) |
+
+Custom presets (Workspace → Models) are the place for per-model settings such as a smaller context length for large models, or an exam-tutor system prompt.
+
+**Models on eagle (7 December 2026) and fit on the RTX 3060 (12 GB)**
+
+| Model | Size | Placement |
+| :--- | :--- | :--- |
+| `bge-m3` (embeddings), `glm-ocr`, `glm-ocr-16k`, `deepseek-r1`, `gemma4` | 1–7 GB | Fully on GPU, fast |
+| `gpt-oss`, `gpt-oss-codex` | 13 GB | Mostly on GPU |
+| `mistral-small3.2`, `qwen3.8`, `qwen3-coder` | 15–18 GB | Split GPU/RAM, slower |
+| `nemotron-3.5-bolt`, `nemotron-3.5-lightning` | 24–25 GB | About half in RAM; use context ≤ 8k; better after the 64 GB RAM upgrade |
+| `qwen4:35b-a3b` (not pulled) | 36–37 GB | Only after the RAM upgrade (12 GB VRAM + 64 GB RAM); mixture-of-experts, ~3 B active parameters |
+
+Ollama uses VRAM that Kubernetes cannot see: unload models (`ollama stop MODEL`) before GPU pods.
+
+`gemma4` is the model used by the n8n alert triage (Section 10.11). It "thinks" before answering by default; the triage calls it with `think: false`, otherwise the hidden reasoning can use the whole token budget and the answer comes back empty.
+
+## 10.9 GitHub repositories
+
+| Repository | Visibility | Content |
+| :--- | :--- | :--- |
+| `bathmane65/ai-infiniband-homelab` | Public | **Sanitized** showcase: README with diagram and screenshots, architecture and install docs, Kubernetes manifests, Helm values, Grafana dashboards, fabric configs, **fabric results** (`results/`), **Ansible** (`automation/ansible/`), **alerting** (`alerting/`: rules, Alertmanager values, n8n workflow), troubleshooting case studies, lint workflow (yamllint, kubeconform, JSON, gitleaks) |
+| `bathmane65/bathmane65` | Public | Profile README: summary, certifications with verification links, projects, toolbox; `certificates/` holds the four NVIDIA Academy course PDFs |
+
+**Sanitizing rule for anything public:** MAC addresses, port GUIDs, disk serials and UUIDs, Tailscale addresses, location and schedule are replaced or removed; no tokens, passwords, kubeconfig or join commands. Private addresses (`192.168.50.x`, `10.10.x.x`) are acceptable.
+
+**Working copies** on storage-01: `~/showcase/ai-infiniband-homelab` and `~/showcase/profile`. Push access: SSH key `~/.ssh/id_ed25519_github` (registered on GitHub as `storage-01`, Authentication key), selected for `github.com` in `~/.ssh/config`. Commit identity: `Athman Benhamena <285194678+bathmane65@users.noreply.github.com>` (private e-mail kept off public history).
+
+```bash
+cd ~/showcase/ai-infiniband-homelab
+git pull                      # always first: edits may have been made on github.com
+# edit / copy files
+git status                    # check that no secret is listed
+git add . && git commit -m "describe the change" && git push
+```
+
+`publish.sh` was a one-time script that recreates the history from scratch: do not run it again.
+
+Updates since then are delivered as a zip plus an `apply_update.py` script that edits the README and troubleshooting files in place (safe to run twice), followed by a sanitize `grep` and a normal commit. Commits by the owner carry no AI co-author line unless chosen.
+
+## 10.10 Automation: Ansible
+
+| Item | Value |
+| :--- | :--- |
+| Control node | storage-01, project `~/ansible` (managed node storage-01 via `ansible_connection=local`, eagle via SSH) |
+| Version | Ubuntu package `ansible` (ansible-core 2.16+); Python 3.14 on both nodes |
+| SSH | Dedicated key `~/.ssh/id_ed25519_ansible` (no passphrase), copied to `athman@192.168.50.11` |
+| sudo | `become_exe = sudo.ws` in `ansible.cfg`: Ubuntu 26.04's default sudo (**sudo-rs**) wraps Ansible's password prompt and makes `-K` time out; classic sudo is still installed as `sudo.ws` |
+| Inventory | Groups `lab`, `gpu` (eagle), `control_plane` (storage-01); host_vars hold `mgmt_ip`, `wifi_if`, `hca_pci`, `rail0_if`, `opensm_guid`, `hosts_col` |
+
+| Playbook | What it does | sudo |
+| :--- | :--- | :---: |
+| `playbooks/health.yml` | 23 checks: `mgmt0` address, default route via Wi-Fi only, HCA port types, pinning service, Tailscale, root fs < 85 %, node exporter answering (both nodes); eagle: Ollama on `192.168.50.11:11434` only, GPU visible, `/data` mounted; storage-01: OpenSM active, ZFS healthy, `datapool` < 80 %, NFS active, all Kubernetes nodes Ready, no pod outside Running/Succeeded. Writes `reports/health-<date>.txt` and exits non-zero on any FAIL | no |
+| `playbooks/baseline.yml` | `/etc/hosts` lab names (aligned per node with `hosts_col`), diagnostic packages, NetworkManager `no-auto-default`, Kubernetes modules and sysctl, `mlx4` port types, pinning service enabled, Ollama drop-in (eagle), node exporter address and boot-order drop-in (storage-01) | `-K` |
+
+```bash
+cd ~/ansible
+ansible-playbook playbooks/health.yml                       # read-only, any time
+ansible-playbook playbooks/baseline.yml -K --check --diff   # drift preview: changes nothing
+ansible-playbook playbooks/baseline.yml -K                  # apply
+```
+
+On the built lab `baseline.yml` reports **`changed=0`** on both nodes: any `changed` in a preview is drift from the documented state. `reports/` contains Tailscale addresses and account names and is never published.
+
+## 10.11 Alerting and AI triage
+
+```text
+ Prometheus rules ──► Alertmanager ──┬──► Slack #lab-alerts            (direct; works if n8n is down)
+ (lab-alerts, 6)       (kps, 30903)   │      [FIRING] red / [RESOLVED] green "Recovered"
+                                      └──► n8n webhook ──► gemma4 on eagle ──► Slack (Lab Assistant)
+                                           (apps, 30678)    (think:false)       "AI triage: <alert>"
+```
+
+**Rules** (`~/lab-alerts.yaml`, PrometheusRule `monitoring/lab-alerts`):
+
+| Alert | Expression (summary) | For | Severity |
+| :--- | :--- | :---: | :--- |
+| `LabTargetDown` | `up{job=~"node_exporter\|nvidia_gpu\|dcgm-exporter"} == 0`, ubnvme excluded (laptop often off) | 2 m | critical |
+| `InfiniBandPortDown` | `node_infiniband_state_id != 4` (4 = Active) | 2 m | critical |
+| `GPUHot` | `max by (gpu) (DCGM_FI_DEV_GPU_TEMP_CELSIUS) > 80` | 5 m | warning |
+| `RootFilesystemFull` | `/` used > 85 % | 10 m | warning |
+| `DatapoolFull` | `/datapool` used > 80 % | 10 m | warning |
+| `ZFSPoolDegraded` | `node_zfs_zpool_state{state!="online"} == 1` | 1 m | critical |
+
+**Alertmanager** (`~/kps-alerting.yaml`, stacked on `~/kps-values-current.yaml`):
+
+| Setting | Value |
+| :--- | :--- |
+| Routes | 1) `n8n-triage` for every alert except `Watchdog`/`InfoInhibitor`, `continue: true`; 2–3) `Watchdog`, `InfoInhibitor` → `null`; 4) **catch-all `slack-lab`**. The catch-all is required: once any child route matches, the top-level receiver is no longer used. Check with `amtool config routes test --config.file=/etc/alertmanager/config_out/alertmanager.env.yaml alertname=X` in the pod. |
+| Grouping | `group_by [alertname, instance]`, wait 30 s, interval 5 m, repeat 4 h; chart inhibit rules (critical mutes warning) |
+| `slack-lab` | `api_url_file: /etc/alertmanager/secrets/alertmanager-slack/webhook-url` (secret `monitoring/alertmanager-slack` from `~/.secrets/slack-webhook-url`, mounted via `alertmanagerSpec.secrets`); `send_resolved: true`; firing shows severity, summary, description; resolved shows "✅ Recovered: <alert> on <instance>" |
+| `n8n-triage` | `http://n8n.apps.svc.cluster.local:5678/webhook/alertmanager`, `send_resolved: false`, `max_alerts: 5` |
+| Title links | `alertmanagerSpec.externalUrl: http://192.168.50.12:30903` (otherwise Slack links point to the in-cluster name) |
+
+**Slack** (private workspace, free plan after the Pro trial ends 6 January 2027, max 10 apps):
+
+| App | Permission | Use |
+| :--- | :--- | :--- |
+| `Alertmanager` | `incoming-webhook` → `#lab-alerts` | Direct alerts. Webhook URL rotated on 8 December 2026 after it appeared in a screenshot. |
+| `Lab Assistant` | bot scope `chat:write`, member of `#lab-alerts` | n8n posts. Bot token stored only as an n8n credential (Access Token, allowed domain `slack.com`). |
+
+**n8n** (`~/n8n.yaml`, namespace `apps`):
+
+| Item | Value |
+| :--- | :--- |
+| Image | `docker.n8n.io/n8nio/n8n:2.27.4` (pinned; n8n releases weekly), `Recreate`, pinned to storage-01, runs as UID 1000 |
+| Storage | ZFS dataset `datapool/n8n` → PV `n8n-data` 5 Gi (`local-zfs`, `Retain`) → `/home/node/.n8n` (SQLite, workflows, encrypted credentials) |
+| Secret | `apps/n8n-secrets` key `encryption-key` from `~/.secrets/n8n-encryption-key` (**back it up**: losing it makes stored credentials unreadable) |
+| Settings | `N8N_SECURE_COOKIE=false` (plain HTTP on LAN/tailnet), `WEBHOOK_URL=http://192.168.50.12:30678/`, telemetry and version notifications off, time zone America/Los_Angeles |
+| URL | `http://192.168.50.12:30678`, owner account created on first visit; MCP access left disabled |
+| Publishing | A workflow's production webhook only exists after **Publish** (version dialog); Ctrl+S saves a draft only |
+
+**Workflow "Lab alert triage"** (published v6): Webhook `POST /webhook/alertmanager` → Code node (keeps firing alerts, builds the prompt) → HTTP Request to `http://192.168.50.11:11434/api/generate` (`gemma4`, `think: false`, `num_predict: 400`, `temperature: 0.2`, timeout 180 s) → Slack node (`#lab-alerts`, "Include Link to Workflow" **off**). The Code node gives the model the lab context plus **only the commands for that alert type** (node exporter, InfiniBand, GPU, disk, ZFS, or a general list). Message footer: "Generated by gemma4 on eagle. Verify before acting."
+
+**Prompt lessons (8 December 2026):** v1 returned an empty answer (thinking used the token budget); v2 stated InfiniBand state 1 as "operational" (it is **Down**) until reference facts were added; v3 used the real unit name but still suggested `ibstat` for a node exporter alert; v5 (per-alert command lists) gave three correct checks. With a small model, narrowing the input works better than adding instructions.
+
+**Tests:** fake alert `curl -X POST http://192.168.50.12:30678/webhook/alertmanager -H 'Content-Type: application/json' -d '{"status":"firing","alerts":[…]}'`; real alert by stopping `prometheus-node-exporter` on storage-01 for 3½ minutes (firing ≈ 2¼ min after the stop, resolved ≤ 5 min after the restart). Before planned maintenance, add a **Silence** in the Alertmanager UI.
+
 ---
 
 # 11. Security
 
-- **SSH (target state):** key-based only (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`). Trust flows from ubnvme to the nodes; the ubnvme key is passphrase-protected (the laptop is portable).
+- **SSH (target state):** key-based only (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`). Trust flows from ubnvme to the nodes; the ubnvme key is passphrase-protected (the laptop is portable). **Status 7 December 2026: eagle still accepts passwords** (`ssh eagle` from storage-01 asked for one); switching to key-only is an open item.
 - **Firewall (open item, deferred by the owner until the build is complete):** `ufw` default deny incoming on the Wi-Fi interfaces (`wlp7s0`, `wlp6s0`, `wlp2s0`); allow `mgmt0`, `ibp*`, `rail1`, `tailscale0`, the pod CIDR `10.244.0.0/16` and the service CIDR; `ufw default allow routed` (Kubernetes forwards traffic).
 - **Wi-Fi exposure:** all machines are on the home Wi-Fi with public IPv6 addresses. Services must listen on the management address only. Audit with `sudo ss -tulnp | grep -vE '127\.0\.0|192\.168\.50|10\.10\.|100\.'`.
 - **Remote access:** only through Tailscale (WireGuard). Nothing is port-forwarded on the home router. Tailnet access is limited to the owner's account; review devices in the admin console regularly.
 - **Docker bypasses ufw:** on ubnvme, bind published ports to `192.168.50.20` in Compose and add `iptables -I DOCKER-USER -i wlp2s0 -j DROP`.
-- **Ollama** has no authentication: set `OLLAMA_HOST=192.168.50.11:11434`.
+- **Ollama** has no authentication: it listens on `192.168.50.11:11434` only (done 7 December 2026). **Open WebUI** has its own accounts: the first one is the admin; disable new sign-ups.
 - **Fabric isolation:** rails have no gateway and are not advertised (not in the Tailscale subnet route). Kubernetes requires `net.ipv4.ip_forward=1`, so isolation relies on addressing and firewalling.
-- **Kubernetes:** the API server (`192.168.50.12:6443`) and all NodePorts (Headlamp 32554, Grafana 30300, Prometheus 30090, Alertmanager 30903) are bound to the management network only (`nodePortAddresses`). Prometheus and Alertmanager have no login: reachable only from the management network and the tailnet.
+- **Kubernetes:** the API server (`192.168.50.12:6443`) and all NodePorts (Headlamp 32554, Grafana 30300, Prometheus 30090, Alertmanager 30903, Open WebUI 30080, n8n 30678) are bound to the management network only (`nodePortAddresses`). Prometheus and Alertmanager have no login: reachable only from the management network and the tailnet.
 - **Tokens and secrets:** Headlamp token (30 days, `~/headlamp-token.txt` on storage-01, mode 600). Grafana admin password in secret `monitoring/grafana-admin` (typed with `read -s`, never on the command line). The old `prometheus-external` service account and its 1-year token were **deleted** on 7 December 2026 (token file removed from ubnvme). Never paste tokens or passwords in chats or notes; cancel a leaked token by recreating its service account.
+- **Alerting secrets:** Slack webhook URL only in `~/.secrets/slack-webhook-url` (mode 600) and secret `monitoring/alertmanager-slack`, read by Alertmanager as a file (never in values files). It was rotated on 8 December 2026 after appearing in a screenshot. The `Lab Assistant` bot token exists only inside n8n, encrypted with `N8N_ENCRYPTION_KEY`. Slack app pages also show client secret, signing secret and tokens: keep them hidden in screenshots.
+- **n8n:** owner account with a strong password; MCP access off; workflow credentials never exported (`credentials` are not part of a workflow export, only their names).
+- **Ansible:** dedicated key `~/.ssh/id_ed25519_ansible` for storage-01 → eagle; sudo password typed at the `-K` prompt only (never `-e ansible_become_pass=…`, where a `$` in the password would also be expanded by the shell).
+- **GitHub:** public repositories hold sanitized files only (Section 10.9); the storage-01 GitHub key can push to all of the account's repositories (a per-repository deploy key would be stricter).
 - **NFS:** `/datapool/k8s` uses `no_root_squash` (needed by the CSI driver); `/datapool/claude` uses `root_squash`. Both are exported to lab subnets only. `/datapool/monitoring` is not exported.
 
 ---
@@ -718,6 +915,14 @@ Use: `cd ~/claude && claude` for interactive work; `claude -p "…"` for scripte
 If a reboot is blocked by the desktop session ("Operation inhibited"), use `sudo systemctl reboot -i`.
 
 ## 12.2 Health check after each start
+
+Preferred: one command on storage-01, covering both nodes (Section 10.10):
+
+```bash
+cd ~/ansible && ansible-playbook playbooks/health.yml 2>&1 | grep -E "FAIL|All checks|failed -"
+```
+
+Manual equivalent:
 
 ```bash
 ip -br addr | grep -E 'mgmt0|rail1|ibp'                  # names and addresses present
@@ -760,10 +965,14 @@ Running cost at a residential rate of about **$0.115 per kWh**: Both nodes idle 
 | Check Prometheus volume use (`df -h /datapool/monitoring/prometheus`); 50 Gi holds 90 days at the current target count | Monthly |
 | Memory test after RAM upgrade (MemTest86 / `memtester`) | January 2027 |
 | Re-check interface names after any hardware change | Every hardware change |
+| `ansible-playbook playbooks/baseline.yml -K --check --diff` → expect `changed=0` | Weekly and after any manual change |
+| Review n8n and Ollama versions (n8n image is pinned in `~/n8n.yaml`) | Quarterly |
+| Silence alerts in Alertmanager before planned maintenance (reboot, re-cabling) | Before each maintenance |
+| Test the alert path (stop the storage-01 node exporter for 3½ min) | After any Alertmanager or n8n change |
 
 ---
 
-# 13. Troubleshooting Log (7 December 2026)
+# 13. Troubleshooting Log (7–8 December 2026)
 
 | # | Symptom | Cause | Fix |
 | :--- | :--- | :--- | :--- |
@@ -794,6 +1003,27 @@ Running cost at a residential rate of about **$0.115 per kWh**: Both nodes idle 
 | 25 | Query `DCGM_FI_DEV_GPU_TEMP` empty | DCGM Exporter 4.x uses unit-suffixed names | `DCGM_FI_DEV_GPU_TEMP_CELSIUS`; list names with `count by (__name__) ({__name__=~"DCGM_.*"})` |
 | 26 | Every DCGM panel showed two "GPU 0" values during a GPU job | While a pod holds the GPU, DCGM adds `exported_pod`/`exported_namespace` labels, creating a second series | Queries wrapped in `max by (gpu) (…)` |
 | 27 | `gpu-burn: command not found` | `gpu-burn` was the test pod's name, not a program | Run the `kubectl run gpu-burn …` command (CUDA `nbody` sample) |
+| 28 | Open WebUI pod could not reach Ollama: `curl http://192.168.50.11:11434/api/tags` returned nothing | Ollama listened on `127.0.0.1:11434` only (no `OLLAMA_HOST`) | systemd drop-in `OLLAMA_HOST=192.168.50.11:11434`; `export OLLAMA_HOST=…` for the CLI |
+| 29 | `cudaMalloc failed: out of memory` / `failed to allocate compute pp buffers` with `nemotron-3.5-bolt` (24 GB) | Model split GPU/RAM left no VRAM for compute buffers and KV cache | `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_CONTEXT_LENGTH=8192`, `OLLAMA_GPU_OVERHEAD=512 MiB`; smaller context per preset if needed |
+| 30 | "No models yet" in Open WebUI → Workspace → Models | That page lists custom presets only | Ollama models are in the chat model selector and Admin Panel → Settings → Models |
+| 31 | `publish.sh` stopped: "GitHub SSH key not set up" although the key worked | `ssh -T git@github.com` always exits 1; with `set -o pipefail` the check failed | Capture the output first (`GH_OUT=$(ssh -T … \|\| true)`), then `grep` |
+| 32 | `git commit`: "Author identity unknown", then a placeholder e-mail typed literally | No `user.email`; a placeholder in the command was copied as-is | `git config --global user.email` set to the GitHub no-reply address before the first push |
+| 33 | `ansible-playbook … -K` timed out: `Timed out waiting for become success or become password prompt` | Ubuntu 26.04's default `sudo` is **sudo-rs**, which wraps Ansible's prompt (`[sudo: [sudo via ansible, key=…] password:] Password:`) | `become_exe = sudo.ws` in `ansible.cfg` (classic sudo, setuid root on both nodes) |
+| 34 | First baseline preview wanted to rewrite every lab line in `/etc/hosts` | Correct content, different spacing (names at column 17 on storage-01, 16 on eagle) | Per-node `hosts_col`; preview reports `ok` |
+| 35 | Baseline preview: eagle's Ollama drop-in held only `OLLAMA_HOST` | The documented memory settings (item 29) had never been written to the file | Applied by `baseline.yml`; `changed=0` afterwards. A dry run against the documented state finds such gaps |
+| 36 | After restarting both PCs, storage-01 node exporter DOWN in Prometheus (`connection refused`) | Bound to `192.168.50.12` before `mgmt0` had the address: `bind: cannot assign requested address`, no retry | Drop-in `After=network-online.target`, `Restart=on-failure`, `RestartSec=5` (in `baseline.yml`); node exporter check added to `health.yml` |
+| 37 | `ib_write_bw` 6.49 Gb/s on a QDR link (expected 25–31) | Both HCAs in PCIe 3.0 x1 slots; both ports share the lane | Documented (Sections 3.5, 7.4); latency 1.52 µs proves the link healthy |
+| 38 | RoCE GID table lists RoCE v1 only | ConnectX-3 (non-Pro) supports RoCE v1 in hardware | v1 works back to back; RoCE v2 via Soft-RoCE or ConnectX-3 Pro / ConnectX-4+ |
+| 39 | `kubectl exec -l …` → `unknown shorthand flag: 'l'` | `kubectl exec` does not take a label selector | Use the pod name, or `deploy/<name>` |
+| 40 | Rule check printed nothing right after `kubectl apply`, then the alertmanager route test showed the old routes | The operator and config reloader take more than 45 s to reload | Wait and re-check; compare the file with `/etc/alertmanager/config_out/alertmanager.env.yaml` |
+| 41 | Slack webhook URL visible in a screenshot (sample `curl` box) | The app page shows the full URL | Webhook deleted and re-added (new URL), stored with `read -s`; screenshots of credential pages avoided |
+| 42 | n8n production webhook `404 … not registered` | Workflow saved but not published (Publish opens a version dialog that must be confirmed); a browser test sends `GET` to a `POST` webhook | Publish confirmed; test with `curl -X POST` |
+| 43 | `/invite @Lab Assistant` posted as plain text | Typed without the leading `/` | Channel → *Add agents and apps to this channel* → Lab Assistant → Add |
+| 44 | AI triage message empty between title and footer | `gemma4` "thinks" by default; with `num_predict: 300` the reasoning used the budget, `response` empty | `think: false`, `num_predict: 400` |
+| 45 | AI triage stated InfiniBand port state 1 = "operational", suggested `ibstat -p 1` and a wrong unit name | Small model answering from memory | Lab facts and per-alert command lists in the Code node (grounding); output checked before acting |
+| 46 | Real alerts reached n8n but not the direct Slack receiver | Once a child route matches, the top-level receiver is not used; `continue: true` only continues to sibling routes | Catch-all `slack-lab` route at the end; verified with `amtool config routes test` |
+| 47 | n8n footer "Automated with this n8n workflow" kept appearing | Adding the option *Include Link to Workflow* shows it **on** by default | Switch turned off, workflow re-published |
+| 48 | Python one-liners in checks failed with `SyntaxError: unexpected character after line continuation character` | Backslash-escaped quotes inside an f-string in a shell one-liner | Scripts now use a quoted heredoc (`python3 - <<'EOF'`) |
 
 ---
 
@@ -807,8 +1037,8 @@ Weights from NVIDIA's NCP-AIN study guide. Coverage figures are the lab owner's 
 | :--- | :---: | :--- |
 | NVIDIA InfiniBand Networking | 30% | **This lab, rail 0:** SM election and priority, LIDs/GUIDs, PKeys, IPoIB modes, MTU, link negotiation |
 | NVIDIA Spectrum Networking | 30% | **NVIDIA DSX Air** (Cumulus Linux, NVUE, BGP/EVPN, RoCE QoS); rail 1 for host-side RoCE |
-| Troubleshooting Tools | 20% | **This lab:** `ibstat`, `ibnetdiscover`, `iblinkinfo`, `perfquery`, `ibdiagnet`, `perftest`, fault drills |
-| Automation & Configuration | 10% | Ansible from ubnvme against the lab and Air; NVUE in Air |
+| Troubleshooting Tools | 20% | **This lab:** `ibstat`, `ibnetdiscover`, `iblinkinfo`, `perfquery`, `ibdiagnet`, `perftest` (baselines done 8 December 2026), GID tables, PCIe link width, fault drills |
+| Automation & Configuration | 10% | **This lab:** Ansible on storage-01 (`baseline.yml`, `health.yml`, drift previews); next `fabric.yml`; NVUE in Air |
 | Kubernetes Integration | 5% | **This lab:** RDMA shared device plugin, Multus, IPoIB CNI, SR-IOV concepts |
 | AI Data Center Design | 5% | Documentation; BlueField course |
 
@@ -838,22 +1068,33 @@ Current decision (confirmed 7 December 2026): keep the ConnectX-3 cards and use 
 
 | Item | When |
 | :--- | :--- |
-| Connect DACs; verify rail 0 `Active` / `Rate 40`, OpenSM MASTER, ping both rails | 14 December 2026 |
-| First `ib_write_bw` / `ib_write_lat` baseline; check eagle `LnkSta` width | 14 December 2026 |
-| `nfs-rdma` StorageClass and NFS over RDMA mount on rail 0 | After the DACs |
-| Alertmanager receiver to the phone (ntfy / Telegram / email) and rules: node down, pool degraded, disk > 85 %, GPU > 80 °C, CrashLoopBackOff | Deferred by the owner |
-| Firewall (`ufw`) on all three machines; SSH hardening review | Planned |
-| BIOS "Restore on AC Power Loss → On"; unattended security updates without reboot | Planned |
+| `nfs-rdma` StorageClass and NFS over RDMA mount on rail 0 | Next |
+| RDMA for pods: RDMA shared device plugin, Multus, IPoIB CNI, `ib_write_bw` between pods | Next |
+| Ansible `fabric.yml`: port states and rates, OpenSM, GIDs, PCIe width, short `ib_write_lat` | Next |
+| `externalUrl` for Alertmanager applied and Slack title links checked | Next session |
+| n8n: daily `health.yml` report to Slack; error workflow (notify if the triage workflow fails) | Next |
+| Back up `~/.secrets/n8n-encryption-key` outside the lab (password manager) | Next session |
+| Optional M.2-to-PCIe x4 riser on eagle (`M2C_SB`) and storage-01 HCA to `PCIEX16`, for full-bandwidth baselines | Optional |
+| Firewall (`ufw`) on all three machines; key-only SSH on eagle | Deferred until the build is complete |
+| BIOS "Restore on AC Power Loss → On" on eagle and storage-01; unattended security updates without reboot | Planned |
 | Record which node advertises the Tailscale subnet route (`tailscale status` / admin console) | Next session |
 | Remove the `prometheus` and `grafana` services from ubnvme `~/monitoring-stack/docker-compose.yml`; delete their volumes when no longer needed | Next session |
 | Confirm eagle firmware `LINK_TYPE` = VPI with the container query | Next session |
 | Confirm `kubectl` on ubnvme (`kubectl get nodes`) | Next session |
+| Open WebUI: disable new sign-ups; set embeddings to Ollama `bge-m3`; test a small model, then `nemotron-3.5-bolt` | Next session |
+| Remove the old Open WebUI container on ubnvme (optionally migrate its data first) | After the Kubernetes deployment is confirmed |
+| Claude Code on storage-01 (always-on agent) in `tmux`, working in `/datapool/claude` | Optional |
+| Pull `qwen4:35b-a3b` and test with 64 GB RAM | After the RAM upgrade |
 | Copy eagle `/data` backups to `datapool/backups` | Any time |
 | Soft-RoCE (RoCEv2) over 1GbE; first NVIDIA Air topology; BlueField course | Phase 1 of the study plan |
 | Buy 2 identical T-FORCE 1 TB SSDs; `zpool attach` to make mirrors (RAID 10) | In a few weeks |
 | eagle RAM 32 → 64 GB (prefer 2 × 32 GB); memory test; drain/uncordon | January 2027 |
 
 Closed in rev 1.6: `/etc/hosts` block on storage-01; Grafana Kubernetes dashboards (now installed by the chart); monitoring off the laptop; GPU metrics with DCGM.
+
+Closed in rev 1.7: Ollama reachable from the cluster (management network only); Open WebUI on Kubernetes; public GitHub showcase and profile published.
+
+Closed in rev 1.8: DACs installed, both rails Active, perftest baselines and PCIe analysis; results and Ansible published on GitHub; Ansible baseline and health checks; Alertmanager receivers and 6 lab rules; alerts on the phone through Slack; n8n with AI triage.
 
 ---
 
@@ -868,3 +1109,5 @@ Closed in rev 1.6: `/etc/hosts` block on storage-01; Grafana Kubernetes dashboar
 | 1.4 | 7 Dec 2026 | Disk inventory: eagle has two NVMe drives (OS + Ollama models; second drive = backups only at `/data`, mounted by UUID with `nofail`); storage-01 OS on NVMe, data on 2 × T-FORCE 1 TB SATA SSD; ZFS `autotrim=on`, `datapool/backups`; new section 8.3 Backups |
 | 1.5 | 7 Dec 2026 | As-built Kubernetes v1.37.3 (kubeadm, containerd 2.2.2, Flannel on `mgmt0`, NodePorts on mgmt only); GPU via NVIDIA Container Toolkit 1.20.2 and device plugin v0.20.2 (eagle only); ZFS `datapool` built as a stripe with planned conversion to mirrors; datasets `k8s`, `datasets`, `backups`, `claude`; NFS exports and `csi-driver-nfs` default StorageClass; Headlamp web UI; storage-01 node exporter (ZFS, NFS, InfiniBand); kube-state-metrics and kubelet/cAdvisor in Prometheus; Claude Code on ubnvme with `~/claude` on the pool; storage-01 CPU/RAM recorded; security, operations, troubleshooting (items 10–19) and open items updated |
 | 1.6 | 7 Dec 2026 | Monitoring moved into Kubernetes: kube-prometheus-stack (Prometheus 3.16, Grafana 13.3, Alertmanager 0.35, operator 0.95) pinned to storage-01 with local ZFS volumes (`datapool/monitoring`, StorageClass `local-zfs`), host exporters via `additionalScrapeConfigs`; DCGM Exporter 4.10 on eagle with ServiceMonitor; dashboards 1860, GPU telemetry, DCGM; old laptop stack, standalone kube-state-metrics and `prometheus-external` account removed; Tailscale remote access (subnet route `192.168.50.0/24`); PSUs and running cost; security section updated; troubleshooting items 20–27; ConnectX-6 Lx evaluated and rejected; open items updated. Companion document: install-procedure.md. |
+| 1.8 | 8 Dec 2026 | DACs installed: rail 0 InfiniBand QDR and rail 1 10 GbE Active; IPoIB connected mode; perftest baselines (6.49 Gb/s, 1.52 µs IB, 1.70 µs RoCE) and PCIe 3.0 x1 bottleneck analysis (new Section 7.4); RDMA device names `ibp4s0`/`ibp5s0`; RoCE v1 GID table explained; storage-01 motherboard recorded; new Section 10.10 Ansible (sudo-rs workaround, baseline and health playbooks); new Section 10.11 alerting (6 PrometheusRules, Alertmanager → Slack with secret-file webhook and catch-all route, n8n 2.27.4 with grounded `gemma4` triage); private Slack workspace; node exporter boot-order fix; design decisions, security, operations, troubleshooting items 33–48 and open items updated. Companion: install procedure rev 1.2. |
+| 1.7 | 7 Dec 2026 | Open WebUI moved into Kubernetes on storage-01 (namespace `apps`, local ZFS volume `datapool/openwebui`, NodePort 30080); Ollama bound to the management network with one-model, 8k-context and VRAM-overhead settings; model inventory and GPU fit (incl. Qwen 4 after the RAM upgrade); new section 10.9 GitHub repositories (sanitized public showcase, profile, publishing workflow, commit identity); design decisions, security and NodePorts updated; troubleshooting items 28–32; open items updated. Companion: install procedure rev 1.1. |

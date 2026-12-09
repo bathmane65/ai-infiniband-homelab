@@ -1,0 +1,63 @@
+# Alertmanager -> Slack #lab-alerts
+# The webhook URL is never in this file: it comes from the Kubernetes secret
+# "alertmanager-slack", mounted by the operator under /etc/alertmanager/secrets/.
+alertmanager:
+  alertmanagerSpec:
+    externalUrl: http://192.168.50.12:30903
+    secrets:
+      - alertmanager-slack
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: slack-lab
+      group_by: [alertname, instance]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        - receiver: n8n-triage
+          matchers:
+            - alertname !~ "Watchdog|InfoInhibitor"
+          continue: true
+        - receiver: "null"
+          matchers:
+            - alertname = "Watchdog"
+        - receiver: "null"
+          matchers:
+            - alertname = "InfoInhibitor"
+        - receiver: slack-lab
+    inhibit_rules:
+      - source_matchers:
+          - severity = "critical"
+        target_matchers:
+          - severity =~ "warning|info"
+        equal: [namespace, alertname]
+      - source_matchers:
+          - severity = "warning"
+        target_matchers:
+          - severity = "info"
+        equal: [namespace, alertname]
+      - source_matchers:
+          - alertname = "InfoInhibitor"
+        target_matchers:
+          - severity = "info"
+        equal: [namespace]
+    receivers:
+      - name: "null"
+      - name: n8n-triage
+        webhook_configs:
+          - url: http://n8n.apps.svc.cluster.local:5678/webhook/alertmanager
+            send_resolved: false
+            max_alerts: 5
+      - name: slack-lab
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/alertmanager-slack/webhook-url
+            send_resolved: true
+            color: '{{ if eq .Status "firing" }}danger{{ else }}good{{ end }}'
+            title: '{{ if eq .Status "firing" }}[FIRING]{{ else }}[RESOLVED]{{ end }} {{ .CommonLabels.alertname }}'
+            text: |-
+              {{ if eq .Status "firing" }}{{ range .Alerts }}*{{ .Labels.severity | toUpper }}*  {{ .Annotations.summary }}
+              {{ .Annotations.description }}
+              {{ end }}{{ else }}{{ range .Alerts }}:white_check_mark: Recovered: {{ .Labels.alertname }} on {{ .Labels.instance }}
+              {{ end }}{{ end }}

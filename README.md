@@ -53,7 +53,8 @@ flowchart LR
 | **Kubernetes** | kubeadm v1.37, containerd, Flannel pinned to the management NIC, NodePorts restricted to one subnet, Headlamp UI |
 | **NVIDIA GPU stack** | Driver, NVIDIA Container Toolkit (CDI), device plugin with node selection, DCGM Exporter with pod-level GPU attribution |
 | **Storage** | ZFS (zstd, autotrim, datasets), NFS exports, NFS CSI driver as default StorageClass, local PVs on ZFS for stateful services |
-| **Observability** | kube-prometheus-stack (Prometheus Operator, ServiceMonitors, Alertmanager), host exporters (ZFS, NFS, InfiniBand counters), custom Grafana dashboards |
+| **Observability** | kube-prometheus-stack (Prometheus Operator, ServiceMonitors, Alertmanager), host exporters (ZFS, NFS, InfiniBand counters), custom Grafana dashboards, 6 lab alert rules routed to Slack |
+| **AIOps** | n8n workflow: Alertmanager webhook → local LLM (gemma4 on Ollama) grounded with per-alert commands → Slack triage message |
 | **Linux networking** | MAC-based interface naming, single configuration owner (NetworkManager), default-route discipline across four networks |
 | **Remote access** | Tailscale (WireGuard) subnet router, no inbound ports on the home router |
 | **AI workloads** | Ollama on the GPU node, Open WebUI on Kubernetes with persistent storage, RAG embeddings on the GPU |
@@ -73,10 +74,11 @@ flowchart LR
 | [`docs/architecture.md`](docs/architecture.md) | Architecture, design decisions, as-built configuration, operations, certification plan |
 | [`docs/install-procedure.md`](docs/install-procedure.md) | Bare metal to monitored GPU cluster in 15 phases, with checks after every step |
 | [`troubleshooting/case-studies.md`](troubleshooting/case-studies.md) | Selected incidents: symptom, investigation, root cause, fix, lesson |
-| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 33 issues met during the build |
+| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 43 issues met during the build |
 | [`kubernetes/`](kubernetes) | StorageClasses, local PVs on ZFS, Open WebUI deployment |
 | [`helm/`](helm) | Values for kube-prometheus-stack and DCGM Exporter |
 | [`grafana/`](grafana) | DCGM GPU dashboard (11 panels, pod attribution) and GPU telemetry dashboard |
+| [`alerting/`](alerting) | Alert rules, n8n triage workflow and design notes (Alertmanager values in `helm/`, n8n manifest in `kubernetes/`) |
 | [`results/`](results) | Fabric bring-up and RDMA baselines: InfiniBand vs RoCE, PCIe bottleneck analysis |
 | [`automation/ansible/`](automation/ansible) | Inventory, `baseline.yml` (configuration as code), `health.yml` (acceptance checks) |
 | [`fabric/`](fabric) | mlx4 driver options, port-type pinning unit, OpenSM unit, interface naming, NetworkManager profiles |
@@ -88,6 +90,8 @@ flowchart LR
 - **A node that lost its IP after a reboot** because adding a card renamed its NIC: solved with MAC-based naming. ([case 3](troubleshooting/case-studies.md#3-a-node-lost-its-management-address-after-a-reboot))
 
 - **RDMA at 6.5 Gb/s on a 40 Gb/s QDR link**: normal latency ruled out the fabric; `/sys` showed both HCAs at PCIe x1, and loading both rails at once proved they share one lane. ([case 7](troubleshooting/case-studies.md#7-rdma-at-a-fifth-of-the-link-speed))
+
+- **Alerts that reached the AI but not the humans**: Alertmanager stops using its top-level receiver once any child route matches; a catch-all route fixed it, proven with `amtool config routes test`. ([case 10](troubleshooting/case-studies.md#10-alerts-that-reached-the-ai-but-not-the-humans))
 
 ## Roadmap
 
@@ -101,7 +105,8 @@ flowchart LR
 - [x] Ansible: idempotent baseline, drift detection, 23 automated health checks ([automation/ansible](automation/ansible))
 - [ ] NFS over RDMA and an `nfs-rdma` StorageClass
 - [ ] RDMA for pods: RDMA shared device plugin, Multus, IPoIB CNI
-- [ ] Alertmanager notifications; host firewalls
+- [x] Alertmanager notifications to Slack and AI alert triage with n8n and a local LLM ([alerting](alerting))
+- [ ] Host firewalls
 - [ ] NVIDIA Air: Cumulus Linux / NVUE, Spectrum RoCE QoS
 - [ ] ZFS mirrors (RAID 10)
 
