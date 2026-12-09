@@ -42,7 +42,17 @@ spec:
             severity: warning
           annotations:
             summary: "Root filesystem on {{ $labels.instance }} is {{ printf \"%.0f\" $value }}% full"
-            description: "Above 85% for 10 minutes. On eagle, check Ollama models (ollama list)."
+            description: "Above 85% for 10 minutes. Check sudo du -xh --max-depth=1 / | sort -h: /var/log/opensm* (looping SM), then Ollama models on eagle (ollama list)."
+        - alert: RootFilesystemFillingUp
+          expr: |
+            predict_linear(node_filesystem_avail_bytes{mountpoint="/"}[6h], 24 * 3600) < 0
+            and node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.40
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Root filesystem on {{ $labels.instance }} will be full within 24 hours"
+            description: "Free space is falling fast. Check sudo du -xh --max-depth=1 / | sort -h, starting with /var/log."
         - alert: DatapoolFull
           expr: |
             (1 - node_filesystem_avail_bytes{mountpoint="/datapool"} / node_filesystem_size_bytes{mountpoint="/datapool"}) * 100 > 80

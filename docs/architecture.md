@@ -2,7 +2,7 @@
 title: "Home Lab — AI Compute, InfiniBand/RoCE Fabric & Kubernetes"
 subtitle: "Architecture, Configuration, Operations and Certification Lab — A to Z"
 author: "Athman Benhamena"
-date: "Revision 1.8 — 8 December 2026"
+date: "Revision 1.9 — 9 December 2026"
 ---
 
 # 1. Purpose of the Lab
@@ -32,7 +32,7 @@ The design principle is simple: **every network has exactly one job**, every int
 | Remote access | **Tailscale** tailnet on all three machines; subnet route `192.168.50.0/24` for Grafana, Headlamp and SSH from anywhere |
 | AI applications | Ollama on eagle (management network only); **Open WebUI in Kubernetes** on storage-01 (`http://192.168.50.12:30080`); **n8n** on storage-01 (`http://192.168.50.12:30678`) |
 | Automation | **Ansible** on storage-01 (`~/ansible`): `baseline.yml` (configuration as code, drift detection), `health.yml` (23 acceptance checks) |
-| Alerting | 6 lab rules → Alertmanager → **Slack `#lab-alerts`** (private workspace), plus **AI triage** by n8n with `gemma4` on eagle |
+| Alerting | 7 lab rules → Alertmanager → **Slack `#lab-alerts`** (private workspace), plus **AI triage** by n8n with `gemma4` on eagle |
 | Public showcase | GitHub `bathmane65/ai-infiniband-homelab` (sanitized docs and configs) |
 | OS | Ubuntu 26.04.1 LTS on all three machines |
 
@@ -322,7 +322,7 @@ Description=OpenSM for port GUID %i
 After=network.target mlx4-port-types.service
 
 [Service]
-ExecStart=/usr/sbin/opensm -g %i -p 10 -f /var/log/opensm-%i.log
+ExecStart=/usr/sbin/opensm -g %i -p 10 -L 100 -e -f /var/log/opensm-%i.log
 Restart=on-failure
 
 [Install]
@@ -336,7 +336,19 @@ sudo systemctl enable --now opensm@0x0002c90300000002
 
 Before the DAC is connected the log shows `SM port is down` — expected. Once linked, look for `SUBNET UP` / `Entering MASTER state`.
 
-Optional exercise: a standby SM on eagle (`opensm@0x0002c90300000001` with `-p 5`) to practise SM election.
+`-L 100` caps the log at 100 MB and `-e` clears it at each start. Without them, a looping SM can fill the root disk (incident 44: 1.6 TB in a few days on the two nodes).
+
+**Standby SM on eagle (as built 9 December 2026).** eagle runs a second instance on its rail-0 GUID at priority 5, so storage-01 (priority 10) stays master and eagle takes over if it stops. Same template plus a drop-in that changes only the priority:
+
+```bash
+sudo mkdir -p /etc/systemd/system/opensm@0x0002c90300000001.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/sbin/opensm -g %%i -p 5 -L 100 -e -f /var/log/opensm-%%i.log\n' \
+  | sudo tee /etc/systemd/system/opensm@0x0002c90300000001.service.d/override.conf
+sudo systemctl daemon-reload && sudo systemctl enable --now opensm@0x0002c90300000001
+sudo sminfo        # storage-01's GUID, priority 10, SMINFO_MASTER
+```
+
+**Rules:** an OpenSM instance only on an InfiniBand port (never on port 2, which is Ethernet); restart it after any port-type change or `mlx4` reload; `ls /etc/systemd/system/*.wants/ | grep -i opensm` lists one instance per node.
 
 ## 6.5 Firmware tool workaround (ConnectX-3 on Ubuntu 26.04)
 
@@ -389,7 +401,7 @@ sudo rdma link delete rxe0                   # clean up
 Before the DACs arrive, Soft-RoCE can be practised over the 1GbE network (`netdev mgmt0`).
 
 - **Lossless Ethernet:** PFC on priority 3 on both NICs (`dcb pfc set dev rail1 prio-pfc 3:on`) or global pause (`ethtool -A rail1 rx on tx on`). ECN has no effect on a direct cable (no switch to mark packets).
-- **Switching rail 1 to InfiniBand for an exercise:** `echo ib > /sys/bus/pci/devices/<pci>/mlx4_port2` on **both** hosts (then a second OpenSM instance is needed for port 2). The pinning service restores Ethernet at the next boot.
+- **Switching rail 1 to InfiniBand for an exercise:** `echo ib > /sys/bus/pci/devices/<pci>/mlx4_port2` on **both** hosts (then a second OpenSM instance is needed for port 2). The pinning service restores Ethernet at the next boot. **Before switching back, stop and disable the port-2 OpenSM instance**, and restart the rail-0 instance: the type change resets the HCA (incident 44).
 
 ## 7.3 Fault drills (troubleshooting practice)
 
@@ -844,6 +856,7 @@ On the built lab `baseline.yml` reports **`changed=0`** on both nodes: any `chan
 | `InfiniBandPortDown` | `node_infiniband_state_id != 4` (4 = Active) | 2 m | critical |
 | `GPUHot` | `max by (gpu) (DCGM_FI_DEV_GPU_TEMP_CELSIUS) > 80` | 5 m | warning |
 | `RootFilesystemFull` | `/` used > 85 % | 10 m | warning |
+| `RootFilesystemFillingUp` | `predict_linear` over 6 h says `/` is full within 24 h (and < 40 % free) | 30 m | warning |
 | `DatapoolFull` | `/datapool` used > 80 % | 10 m | warning |
 | `ZFSPoolDegraded` | `node_zfs_zpool_state{state!="online"} == 1` | 1 m | critical |
 
@@ -1110,4 +1123,5 @@ Closed in rev 1.8: DACs installed, both rails Active, perftest baselines and PCI
 | 1.5 | 7 Dec 2026 | As-built Kubernetes v1.37.3 (kubeadm, containerd 2.2.2, Flannel on `mgmt0`, NodePorts on mgmt only); GPU via NVIDIA Container Toolkit 1.20.2 and device plugin v0.20.2 (eagle only); ZFS `datapool` built as a stripe with planned conversion to mirrors; datasets `k8s`, `datasets`, `backups`, `claude`; NFS exports and `csi-driver-nfs` default StorageClass; Headlamp web UI; storage-01 node exporter (ZFS, NFS, InfiniBand); kube-state-metrics and kubelet/cAdvisor in Prometheus; Claude Code on ubnvme with `~/claude` on the pool; storage-01 CPU/RAM recorded; security, operations, troubleshooting (items 10–19) and open items updated |
 | 1.6 | 7 Dec 2026 | Monitoring moved into Kubernetes: kube-prometheus-stack (Prometheus 3.16, Grafana 13.3, Alertmanager 0.35, operator 0.95) pinned to storage-01 with local ZFS volumes (`datapool/monitoring`, StorageClass `local-zfs`), host exporters via `additionalScrapeConfigs`; DCGM Exporter 4.10 on eagle with ServiceMonitor; dashboards 1860, GPU telemetry, DCGM; old laptop stack, standalone kube-state-metrics and `prometheus-external` account removed; Tailscale remote access (subnet route `192.168.50.0/24`); PSUs and running cost; security section updated; troubleshooting items 20–27; ConnectX-6 Lx evaluated and rejected; open items updated. Companion document: install-procedure.md. |
 | 1.8 | 8 Dec 2026 | DACs installed: rail 0 InfiniBand QDR and rail 1 10 GbE Active; IPoIB connected mode; perftest baselines (6.49 Gb/s, 1.52 µs IB, 1.70 µs RoCE) and PCIe 3.0 x1 bottleneck analysis (new Section 7.4); RDMA device names `ibp4s0`/`ibp5s0`; RoCE v1 GID table explained; storage-01 motherboard recorded; new Section 10.10 Ansible (sudo-rs workaround, baseline and health playbooks); new Section 10.11 alerting (6 PrometheusRules, Alertmanager → Slack with secret-file webhook and catch-all route, n8n 2.27.4 with grounded `gemma4` triage); private Slack workspace; node exporter boot-order fix; design decisions, security, operations, troubleshooting items 33–48 and open items updated. Companion: install procedure rev 1.2. |
+| 1.9 | 9 Dec 2026 | Incident: stale OpenSM instances from the rev 1.1 "one SM per port" design kept running after port 2 became Ethernet; after an HCA reset they looped on `ERR 5404` and filled both root disks (≈1.6 TB of logs), and storage-01's disk-pressure taint evicted the monitoring and `apps` pods. OpenSM units now run with `-L 100 -e`; one instance per node on rail 0 only; standby SM on eagle at priority 5 documented (Section 6.4); new alert `RootFilesystemFillingUp`; troubleshooting case 12. Companion: install procedure rev 1.3. |
 | 1.7 | 7 Dec 2026 | Open WebUI moved into Kubernetes on storage-01 (namespace `apps`, local ZFS volume `datapool/openwebui`, NodePort 30080); Ollama bound to the management network with one-model, 8k-context and VRAM-overhead settings; model inventory and GPU fit (incl. Qwen 4 after the RAM upgrade); new section 10.9 GitHub repositories (sanitized public showcase, profile, publishing workflow, commit identity); design decisions, security and NodePorts updated; troubleshooting items 28–32; open items updated. Companion: install procedure rev 1.1. |

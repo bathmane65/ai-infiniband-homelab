@@ -74,7 +74,7 @@ flowchart LR
 | [`docs/architecture.md`](docs/architecture.md) | Architecture, design decisions, as-built configuration, operations, certification plan |
 | [`docs/install-procedure.md`](docs/install-procedure.md) | Bare metal to monitored GPU cluster in 15 phases, with checks after every step |
 | [`troubleshooting/case-studies.md`](troubleshooting/case-studies.md) | Selected incidents: symptom, investigation, root cause, fix, lesson |
-| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 43 issues met during the build |
+| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 46 issues met during the build |
 | [`kubernetes/`](kubernetes) | StorageClasses, local PVs on ZFS, Open WebUI deployment |
 | [`helm/`](helm) | Values for kube-prometheus-stack and DCGM Exporter |
 | [`grafana/`](grafana) | DCGM GPU dashboard (11 panels, pod attribution) and GPU telemetry dashboard |
@@ -90,6 +90,8 @@ flowchart LR
 - **A node that lost its IP after a reboot** because adding a card renamed its NIC: solved with MAC-based naming. ([case 3](troubleshooting/case-studies.md#3-a-node-lost-its-management-address-after-a-reboot))
 
 - **RDMA at 6.5 Gb/s on a 40 Gb/s QDR link**: normal latency ruled out the fabric; `/sys` showed both HCAs at PCIe x1, and loading both rails at once proved they share one lane. ([case 7](troubleshooting/case-studies.md#7-rdma-at-a-fifth-of-the-link-speed))
+
+- **An OpenSM loop that filled two root disks** (≈1.6 TB of logs): units left from a retired design kept running after a port-type change; fixed with one SM per node on rail 0 and a log limit. ([case 12](troubleshooting/case-studies.md#12-an-opensm-loop-that-filled-two-disks))
 
 - **Alerts that reached the AI but not the humans**: Alertmanager stops using its top-level receiver once any child route matches; a catch-all route fixed it, proven with `amtool config routes test`. ([case 10](troubleshooting/case-studies.md#10-alerts-that-reached-the-ai-but-not-the-humans))
 

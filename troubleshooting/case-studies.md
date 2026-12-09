@@ -160,3 +160,19 @@ Real incidents from building this lab, written as **Symptom → Investigation �
 - v5: the prompt builder now passes **only the commands that match the alert type**. Result: three correct checks, most direct first (`systemctl status prometheus-node-exporter`).
 
 **Lesson.** With small models, controlling what goes into the prompt works better than adding instructions. The output is still advice: every message ends with "Verify before acting."
+
+---
+
+## 12. An OpenSM loop that filled two disks
+
+**Symptom.** `df` on eagle showed `/` at 100% with 0 MB free; storage-01 was at 99%. Headlamp then listed the monitoring stack, n8n and Open WebUI as `FailedScheduling`.
+
+**Investigation.** `du -xh --max-depth=1 /` put 754 GB in `/var/log` on eagle, in two folders named after port GUIDs, and 838 GB in one OpenSM log on storage-01. The tail of eagle's log was one line repeated about every 1.5 µs: `umad_receiver: ERR 5404: recv error on MAD sized umad (Input/output error)`. `ibstat` showed port 1 InfiniBand and port 2 **Ethernet**, and port 2's GUID had become MAC-based (`…fffe…`). `ls /etc/systemd/system/*.wants/` found two `opensm-rail@` instances on eagle, enabled on 3 December.
+
+**Root cause.** The instances came from the rev 1.1 design, when both ports were InfiniBand and each had its own SM. The design moved to port 1 InfiniBand / port 2 Ethernet with OpenSM on storage-01, but the old units were never removed. A port-type change resets the whole ConnectX-3; OpenSM's `umad` handle became invalid and the receive thread retried in a tight loop instead of exiting. With no log limit, each error was written to disk. The cause of the 838 GB log on storage-01 was not confirmed: its last lines were normal sweeps, and the same loop after an earlier HCA reset is the likely source.
+
+**Impact.** Both root disks full. On storage-01 the kubelet set `DiskPressure`, tainted the node and evicted every pod pinned there (Prometheus, Grafana, Alertmanager, n8n, Open WebUI).
+
+**Fix.** Stop OpenSM, truncate the logs (`truncate` frees the space even while a file is open), disable the stale units. One instance per node, on rail 0 only, with `-L 100 -e`: storage-01 master at priority 10, eagle standby at priority 5, checked with `sminfo`. The disk-pressure taint cleared after a kubelet restart; the evicted pods were deleted and the replacements came up.
+
+**Lesson.** When a design changes, remove what the old design installed: case 8 showed a documented fix that was never applied, this case a retired design that kept running. Every daemon that can log in a loop needs a size limit, and disk alerts must predict the trend (`predict_linear`), not only fire at a fixed threshold.
