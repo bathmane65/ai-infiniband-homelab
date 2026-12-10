@@ -385,6 +385,7 @@ After=network.target mlx4-port-types.service
 [Service]
 ExecStart=/usr/sbin/opensm -g %i -p 10 -L 100 -e -f /var/log/opensm-%i.log
 Restart=on-failure
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
@@ -397,7 +398,7 @@ else echo "STOP: wrong node, run this on storage-01"; fi
 
 **Check:** `systemctl status opensm@0x0002c90300000002 --no-pager` is active and its command line shows `-L 100` (the log is capped at 100 MB). Without cables the log says `SM port is down`, which is expected. Link tests are in Phase 16.
 
-Rules for every OpenSM instance in this lab: bind it to an **InfiniBand** port GUID only, never to the Ethernet port 2; restart it after any port-type change or `mlx4` reload (the HCA reset invalidates its `umad` handle and it loops on `ERR 5404`, see incident 44). Check that no other OpenSM unit is enabled: `ls /etc/systemd/system/*.wants/ | grep -i opensm` must list only the rail-0 instance.
+Rules for every OpenSM instance in this lab: bind it to an **InfiniBand** port GUID only, never to the Ethernet port 2; restart it after any port-type change or `mlx4` reload (the HCA reset invalidates its `umad` handle and it loops on `ERR 5404`, see troubleshooting case 12). Check that no other OpenSM unit is enabled: `ls /etc/systemd/system/*.wants/ | grep -i opensm` must list only the rail-0 instance.
 
 ---
 
@@ -1958,5 +1959,5 @@ else echo "STOP: wrong node, run this on storage-01"; fi
 | :--- | :--- | :--- |
 | 1.0 | 7 Dec 2026 | First version: complete rebuild procedure from bare metal (OS, networking, ConnectX-3, OpenSM, GPU driver, ZFS/NFS, Kubernetes, GPU in Kubernetes, CSI, Headlamp, kube-prometheus-stack, DCGM Exporter, Tailscale, Claude Code, acceptance checks, InfiniBand bring-up). Values as built on 7 December 2026. |
 | 1.2 | 8 Dec 2026 | Every command block now uses the `if … then … else STOP; fi` hostname guard (63 blocks); reference values add RDMA device names and HCA slot width; storage-01 node exporter waits for the network (boot-order fix); Phase 16 rewritten from the real bring-up (link checks, jumbo-frame ping, perftest with `ibp4s0`/`ibp5s0`, PCIe width, RoCE GIDs, as-built results); new Phase 17 Ansible (sudo-rs `become_exe`), Phase 18 alert rules and Alertmanager → Slack (secret-file webhook, catch-all route, `amtool` check, end-to-end test), Phase 19 n8n with gemma4 triage (Lab Assistant bot, publish step); acceptance checks and service map updated. |
-| 1.3 | 9 Dec 2026 | Phase 3.4: OpenSM with `-L 100 -e` (log capped at 100 MB), rules for OpenSM instances (InfiniBand ports only, restart after a port-type change or `mlx4` reload, one enabled instance per node). Alert rules: new `RootFilesystemFillingUp`; `RootFilesystemFull` points to `/var/log/opensm*`. |
+| 1.3 | 9 Dec 2026 | Phase 3.4: OpenSM with `-L 100 -e` (log capped at 100 MB), rules for OpenSM instances (InfiniBand ports only, restart after a port-type change or `mlx4` reload, one enabled instance per node). Alert rules: new `RootFilesystemFillingUp`; `RootFilesystemFull` points to `/var/log/opensm*`. 10 Dec: `TimeoutStopSec=10` in the OpenSM unit. |
 | 1.1 | 7 Dec 2026 | New Phase 14: Ollama bound to the management network (one model loaded, 8k context, VRAM overhead) and Open WebUI deployed on Kubernetes (namespace `apps`, ZFS local volume, NodePort 30080), first-login settings and laptop retirement; acceptance checks and service map updated; former Phases 14–15 renumbered 15–16. |

@@ -324,6 +324,7 @@ After=network.target mlx4-port-types.service
 [Service]
 ExecStart=/usr/sbin/opensm -g %i -p 10 -L 100 -e -f /var/log/opensm-%i.log
 Restart=on-failure
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
@@ -336,7 +337,7 @@ sudo systemctl enable --now opensm@0x0002c90300000002
 
 Before the DAC is connected the log shows `SM port is down` — expected. Once linked, look for `SUBNET UP` / `Entering MASTER state`.
 
-`-L 100` caps the log at 100 MB and `-e` clears it at each start. Without them, a looping SM can fill the root disk (incident 44: 1.6 TB in a few days on the two nodes).
+`-L 100` caps the log at 100 MB and `-e` clears it at each start. Without them, a looping SM can fill the root disk (troubleshooting item 49, case 12: 1.6 TB in a few days on the two nodes).
 
 **Standby SM on eagle (as built 9 December 2026).** eagle runs a second instance on its rail-0 GUID at priority 5, so storage-01 (priority 10) stays master and eagle takes over if it stops. Same template plus a drop-in that changes only the priority:
 
@@ -347,6 +348,8 @@ printf '[Service]\nExecStart=\nExecStart=/usr/sbin/opensm -g %%i -p 5 -L 100 -e 
 sudo systemctl daemon-reload && sudo systemctl enable --now opensm@0x0002c90300000001
 sudo sminfo        # storage-01's GUID, priority 10, SMINFO_MASTER
 ```
+
+**Reboots.** The HCA can also be torn down at **shutdown** while OpenSM is still running: on 10 December eagle's SM looped for about 90 s (the default stop timeout) and wrote 5.6 GB before it was killed. `TimeoutStopSec=10` and `-L 100` bound both the time and the size. After a reboot, `ls -lh /var/log/opensm-*` should show kilobytes.
 
 **Rules:** an OpenSM instance only on an InfiniBand port (never on port 2, which is Ethernet); restart it after any port-type change or `mlx4` reload; `ls /etc/systemd/system/*.wants/ | grep -i opensm` lists one instance per node.
 
@@ -401,7 +404,7 @@ sudo rdma link delete rxe0                   # clean up
 Before the DACs arrive, Soft-RoCE can be practised over the 1GbE network (`netdev mgmt0`).
 
 - **Lossless Ethernet:** PFC on priority 3 on both NICs (`dcb pfc set dev rail1 prio-pfc 3:on`) or global pause (`ethtool -A rail1 rx on tx on`). ECN has no effect on a direct cable (no switch to mark packets).
-- **Switching rail 1 to InfiniBand for an exercise:** `echo ib > /sys/bus/pci/devices/<pci>/mlx4_port2` on **both** hosts (then a second OpenSM instance is needed for port 2). The pinning service restores Ethernet at the next boot. **Before switching back, stop and disable the port-2 OpenSM instance**, and restart the rail-0 instance: the type change resets the HCA (incident 44).
+- **Switching rail 1 to InfiniBand for an exercise:** `echo ib > /sys/bus/pci/devices/<pci>/mlx4_port2` on **both** hosts (then a second OpenSM instance is needed for port 2). The pinning service restores Ethernet at the next boot. **Before switching back, stop and disable the port-2 OpenSM instance**, and restart the rail-0 instance: the type change resets the HCA (troubleshooting item 49).
 
 ## 7.3 Fault drills (troubleshooting practice)
 
@@ -1037,6 +1040,10 @@ Running cost at a residential rate of about **$0.115 per kWh**: Both nodes idle 
 | 46 | Real alerts reached n8n but not the direct Slack receiver | Once a child route matches, the top-level receiver is not used; `continue: true` only continues to sibling routes | Catch-all `slack-lab` route at the end; verified with `amtool config routes test` |
 | 47 | n8n footer "Automated with this n8n workflow" kept appearing | Adding the option *Include Link to Workflow* shows it **on** by default | Switch turned off, workflow re-published |
 | 48 | Python one-liners in checks failed with `SyntaxError: unexpected character after line continuation character` | Backslash-escaped quotes inside an f-string in a shell one-liner | Scripts now use a quoted heredoc (`python3 - <<'EOF'`) |
+| 49 | eagle and storage-01 root disks 100 % / 99 % full, ≈1.6 TB in `/var/log/opensm*` | Stale `opensm-rail@` units on eagle (one per port, from the rev 1.1 design) kept running after port 2 became Ethernet; after an HCA reset OpenSM looped on `umad_receiver: ERR 5404 … (Input/output error)`; no log limit | Logs truncated, stale units disabled; one SM per node on rail 0 with `-L 100 -e` (storage-01 master, eagle standby); case 12 |
+| 50 | n8n, Open WebUI and the monitoring stack `FailedScheduling` (`untolerated taint`) | Full disk on storage-01 → `DiskPressure` → taint `node.kubernetes.io/disk-pressure:NoSchedule` and evictions | Disk freed; taint clears about 5 min after the last pressure (`systemctl restart kubelet` re-checks); evicted pods deleted with `--field-selector=status.phase=Failed` |
+| 51 | `systemctl disable 'opensm*'` → `Unit opensm\x2a.service does not exist` | `enable`/`disable` take no glob patterns | Name each instance (`ls /etc/systemd/system/*.wants/`) |
+| 52 | eagle OpenSM log 5.6 GB after a reboot | The loop ran during **shutdown** (HCA torn down while OpenSM was running) until the 90 s stop timeout; the corrected unit had never been written on eagle, so no `-L 100` | Unit rewritten: `-L 100 -e`, `TimeoutStopSec=10`, `After=… mlx4-port-types.service`; checked with `pgrep -a opensm` |
 
 ---
 
@@ -1098,6 +1105,7 @@ Current decision (confirmed 7 December 2026): keep the ConnectX-3 cards and use 
 | Remove the old Open WebUI container on ubnvme (optionally migrate its data first) | After the Kubernetes deployment is confirmed |
 | Claude Code on storage-01 (always-on agent) in `tmux`, working in `/datapool/claude` | Optional |
 | Pull `qwen4:35b-a3b` and test with 64 GB RAM | After the RAM upgrade |
+| eagle: replace the custom `opensm-rail@` unit with `opensm@` + the `-p 5` drop-in (Section 6.4) | Next session |
 | Copy eagle `/data` backups to `datapool/backups` | Any time |
 | Soft-RoCE (RoCEv2) over 1GbE; first NVIDIA Air topology; BlueField course | Phase 1 of the study plan |
 | Buy 2 identical T-FORCE 1 TB SSDs; `zpool attach` to make mirrors (RAID 10) | In a few weeks |
@@ -1123,5 +1131,5 @@ Closed in rev 1.8: DACs installed, both rails Active, perftest baselines and PCI
 | 1.5 | 7 Dec 2026 | As-built Kubernetes v1.37.3 (kubeadm, containerd 2.2.2, Flannel on `mgmt0`, NodePorts on mgmt only); GPU via NVIDIA Container Toolkit 1.20.2 and device plugin v0.20.2 (eagle only); ZFS `datapool` built as a stripe with planned conversion to mirrors; datasets `k8s`, `datasets`, `backups`, `claude`; NFS exports and `csi-driver-nfs` default StorageClass; Headlamp web UI; storage-01 node exporter (ZFS, NFS, InfiniBand); kube-state-metrics and kubelet/cAdvisor in Prometheus; Claude Code on ubnvme with `~/claude` on the pool; storage-01 CPU/RAM recorded; security, operations, troubleshooting (items 10–19) and open items updated |
 | 1.6 | 7 Dec 2026 | Monitoring moved into Kubernetes: kube-prometheus-stack (Prometheus 3.16, Grafana 13.3, Alertmanager 0.35, operator 0.95) pinned to storage-01 with local ZFS volumes (`datapool/monitoring`, StorageClass `local-zfs`), host exporters via `additionalScrapeConfigs`; DCGM Exporter 4.10 on eagle with ServiceMonitor; dashboards 1860, GPU telemetry, DCGM; old laptop stack, standalone kube-state-metrics and `prometheus-external` account removed; Tailscale remote access (subnet route `192.168.50.0/24`); PSUs and running cost; security section updated; troubleshooting items 20–27; ConnectX-6 Lx evaluated and rejected; open items updated. Companion document: install-procedure.md. |
 | 1.8 | 8 Dec 2026 | DACs installed: rail 0 InfiniBand QDR and rail 1 10 GbE Active; IPoIB connected mode; perftest baselines (6.49 Gb/s, 1.52 µs IB, 1.70 µs RoCE) and PCIe 3.0 x1 bottleneck analysis (new Section 7.4); RDMA device names `ibp4s0`/`ibp5s0`; RoCE v1 GID table explained; storage-01 motherboard recorded; new Section 10.10 Ansible (sudo-rs workaround, baseline and health playbooks); new Section 10.11 alerting (6 PrometheusRules, Alertmanager → Slack with secret-file webhook and catch-all route, n8n 2.27.4 with grounded `gemma4` triage); private Slack workspace; node exporter boot-order fix; design decisions, security, operations, troubleshooting items 33–48 and open items updated. Companion: install procedure rev 1.2. |
-| 1.9 | 9 Dec 2026 | Incident: stale OpenSM instances from the rev 1.1 "one SM per port" design kept running after port 2 became Ethernet; after an HCA reset they looped on `ERR 5404` and filled both root disks (≈1.6 TB of logs), and storage-01's disk-pressure taint evicted the monitoring and `apps` pods. OpenSM units now run with `-L 100 -e`; one instance per node on rail 0 only; standby SM on eagle at priority 5 documented (Section 6.4); new alert `RootFilesystemFillingUp`; troubleshooting case 12. Companion: install procedure rev 1.3. |
+| 1.9 | 9 Dec 2026 | Incident: stale OpenSM instances from the rev 1.1 "one SM per port" design kept running after port 2 became Ethernet; after an HCA reset they looped on `ERR 5404` and filled both root disks (≈1.6 TB of logs), and storage-01's disk-pressure taint evicted the monitoring and `apps` pods. OpenSM units now run with `-L 100 -e`; one instance per node on rail 0 only; standby SM on eagle at priority 5 documented (Section 6.4); new alert `RootFilesystemFillingUp`; troubleshooting case 12. 10 Dec: loop also seen at shutdown (5.6 GB on eagle), `TimeoutStopSec=10` added to OpenSM units; troubleshooting items 49–52; open item to move eagle to the `opensm@` template. Companion: install procedure rev 1.3. |
 | 1.7 | 7 Dec 2026 | Open WebUI moved into Kubernetes on storage-01 (namespace `apps`, local ZFS volume `datapool/openwebui`, NodePort 30080); Ollama bound to the management network with one-model, 8k-context and VRAM-overhead settings; model inventory and GPU fit (incl. Qwen 4 after the RAM upgrade); new section 10.9 GitHub repositories (sanitized public showcase, profile, publishing workflow, commit identity); design decisions, security and NodePorts updated; troubleshooting items 28–32; open items updated. Companion: install procedure rev 1.1. |

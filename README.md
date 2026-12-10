@@ -74,7 +74,7 @@ flowchart LR
 | [`docs/architecture.md`](docs/architecture.md) | Architecture, design decisions, as-built configuration, operations, certification plan |
 | [`docs/install-procedure.md`](docs/install-procedure.md) | Bare metal to monitored GPU cluster in 15 phases, with checks after every step |
 | [`troubleshooting/case-studies.md`](troubleshooting/case-studies.md) | Selected incidents: symptom, investigation, root cause, fix, lesson |
-| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 46 issues met during the build |
+| [`troubleshooting/incident-log.md`](troubleshooting/incident-log.md) | All 47 issues met during the build |
 | [`kubernetes/`](kubernetes) | StorageClasses, local PVs on ZFS, Open WebUI deployment |
 | [`helm/`](helm) | Values for kube-prometheus-stack and DCGM Exporter |
 | [`grafana/`](grafana) | DCGM GPU dashboard (11 panels, pod attribution) and GPU telemetry dashboard |

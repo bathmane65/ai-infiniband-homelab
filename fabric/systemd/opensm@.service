@@ -1,7 +1,7 @@
 # One OpenSM instance per InfiniBand port, bound by port GUID:
 #   systemctl enable --now opensm@0x<port-guid>
 # Only on InfiniBand ports: never on an Ethernet (RoCE) port.
-# -L 100 caps the log at 100 MB, -e clears it at start (see incident 44).
+# -L 100 caps the log at 100 MB, -e clears it at start (troubleshooting case 12).
 # After a port-type change or an mlx4 reload, restart this unit.
 [Unit]
 Description=OpenSM for port GUID %i
@@ -11,6 +11,8 @@ After=network.target mlx4-port-types.service
 ExecStart=/usr/sbin/opensm -g %i -p 10 -L 100 -e -f /var/log/opensm-%i.log
 Restart=on-failure
 RestartSec=10
+# A stuck SM (HCA torn down at shutdown) is killed after 10 s, not 90 s.
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
