@@ -24,6 +24,9 @@ jobs:
         run: |
           for f in grafana/*.json; do python3 -m json.tool "$f" > /dev/null && echo "ok $f"; done
 
+      - name: Shell scripts (shellcheck)
+        run: shellcheck fabric/show_gids
+
       - name: No secrets committed
         uses: gitleaks/gitleaks-action@v2
         env:

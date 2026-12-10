@@ -81,7 +81,7 @@ flowchart LR
 | [`alerting/`](alerting) | Alert rules, n8n triage workflow and design notes (Alertmanager values in `helm/`, n8n manifest in `kubernetes/`) |
 | [`results/`](results) | Fabric bring-up and RDMA baselines: InfiniBand vs RoCE, PCIe bottleneck analysis |
 | [`automation/ansible/`](automation/ansible) | Inventory, `baseline.yml` (configuration as code), `health.yml` (acceptance checks) |
-| [`fabric/`](fabric) | mlx4 driver options, port-type pinning unit, OpenSM unit, interface naming, NetworkManager profiles |
+| [`fabric/`](fabric) | mlx4 driver options, port-type pinning unit, OpenSM unit, interface naming, NetworkManager profiles, [`show_gids`](fabric/show_gids) (GID table without OFED) |
 
 ## Highlights from the troubleshooting log
 

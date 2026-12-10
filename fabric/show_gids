@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# show_gids - list the populated RDMA GIDs of every device and port.
+#
+# Works with the inbox rdma-core packages (the show_gids script ships only with
+# NVIDIA/Mellanox OFED). Reads /sys/class/infiniband; no root needed.
+#
+# Install:  install -m 755 fabric/show_gids ~/.local/bin/show_gids
+#           (add ~/.local/bin to PATH in ~/.bashrc if it is not there)
+#
+# Example (storage-01, example GUID and MAC values):
+#   DEV        PORT  INDEX  GID                                      TYPE           NETDEV
+#   ibp4s0     1     0      fe80:0000:0000:0000:0002:c903:0000:0002  IB/RoCE v1
+#   ibp4s0     2     0      fe80:0000:0000:0000:0000:00ff:fe00:2002  IB/RoCE v1     rail1
+#   ibp4s0     2     1      0000:0000:0000:0000:0000:ffff:0a0a:1402  IB/RoCE v1     rail1
+#
+# Reading it:
+#   - empty NETDEV = native InfiniBand port (GID = subnet prefix + port GUID)
+#   - NETDEV set   = RoCE port; index 0 from the MAC (EUI-64), index 1 = IPv4-mapped
+#     address (::ffff:0a0a:1402 = 10.10.20.2), the index perftest uses (-x 1)
+#   - mlx4 (ConnectX-3) labels IB and RoCE v1 GIDs "IB/RoCE v1"; no "RoCE v2" rows
+#     means the adapter has no RoCE v2 support (needs ConnectX-3 Pro or later)
+#   - unused slots (interface ID all zero) are skipped
+
+row() { printf '%-10s %-5s %-6s %-40s %-14s %s\n' "$@"; }
+
+row "DEV" "PORT" "INDEX" "GID" "TYPE" "NETDEV"
+row "---" "----" "-----" "---" "----" "------"
+
+for d in /sys/class/infiniband/*; do
+  [ -d "$d" ] || continue
+  dev=$(basename "$d")
+  for p in "$d"/ports/*; do
+    [ -d "$p" ] || continue
+    port=$(basename "$p")
+    # GID file names are plain numbers; ls + sort -n gives numeric order
+    # shellcheck disable=SC2012
+    while IFS= read -r idx; do
+      gid=$(cat "$p/gids/$idx" 2>/dev/null)
+      [ -z "$gid" ] && continue
+      [ "${gid: -19}" = "0000:0000:0000:0000" ] && continue
+      type=$(cat "$p/gid_attrs/types/$idx" 2>/dev/null)
+      ndev=$(cat "$p/gid_attrs/ndevs/$idx" 2>/dev/null)
+      row "$dev" "$port" "$idx" "$gid" "${type:-IB}" "$ndev"
+    done < <(ls "$p/gids" 2>/dev/null | sort -n)
+  done
+done

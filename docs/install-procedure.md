@@ -1482,6 +1482,8 @@ else echo "STOP: wrong node, run this on storage-01"; fi
 
 **Expected:** `8.0 GT/s PCIe x1  max: x8` on both nodes (the B650 Eagle AX secondary slots are x1); GID 0 = `fe80::…` (from the MAC), GID 1 = `::ffff:0a0a:1402` (`10.10.20.2`), both `IB/RoCE v1`.
 
+Full GID table on either node: [`fabric/show_gids`](../fabric/show_gids) (`install -m 755 fabric/show_gids ~/.local/bin/`). Expected: one row on port 1 (InfiniBand, empty NETDEV) and two rows on port 2 (`rail1`), on both nodes. Inbox `rdma-core` has no `show_gids`; it ships only with NVIDIA/Mellanox OFED.
+
 Next (separate procedures): NFS over RDMA and the `nfs-rdma` StorageClass; Soft-RoCE v2; RDMA for pods.
 
 ---
