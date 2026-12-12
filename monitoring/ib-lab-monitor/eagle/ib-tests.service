@@ -1,0 +1,9 @@
+[Unit]
+Description=IB/RDMA/IPoIB test run against storage-01
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ib-tests.sh
+Nice=-5

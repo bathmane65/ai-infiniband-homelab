@@ -1,0 +1,12 @@
+[Unit]
+Description=perftest server: RDMA write bidirectional bandwidth (port 18516)
+After=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/default/ib-perftest
+ExecStart=/usr/bin/ib_write_bw -d ${IB_DEV} -p 18516 --report_gbits -b
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

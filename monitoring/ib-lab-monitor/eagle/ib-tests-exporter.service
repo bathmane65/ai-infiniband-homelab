@@ -1,0 +1,13 @@
+[Unit]
+Description=Prometheus exporter for IB test results (port 9105)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/ib-tests-exporter.py
+Restart=always
+RestartSec=5
+DynamicUser=yes
+ReadOnlyPaths=/var/lib/ib-tests
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+# /etc/default/ib-tests: settings for /usr/local/bin/ib-tests.sh
+IB_DEV=ibp5s0
+PEER_IP=10.10.10.2
+OUT_DIR=/var/lib/ib-tests
+PORT_BW=18515
+PORT_BIBW=18516
+PORT_LAT=18517

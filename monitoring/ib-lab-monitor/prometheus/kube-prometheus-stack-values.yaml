@@ -1,0 +1,26 @@
+# kube-prometheus-stack (release "kps", namespace "monitoring", chart 94.5.0).
+# Helm REPLACES lists: this file must contain every scrape job, not only the new one.
+# Apply:  helm upgrade kps prometheus-community/kube-prometheus-stack -n monitoring \
+#           --version 94.5.0 --reuse-values -f kube-prometheus-stack-values.yaml
+prometheus:
+  prometheusSpec:
+    additionalScrapeConfigs:
+      - job_name: node_exporter
+        static_configs:
+          - targets:
+              - 192.168.50.11:9100
+              - 192.168.50.12:9100
+              - 192.168.50.20:9100
+      - job_name: nvidia_gpu
+        static_configs:
+          - labels:
+              nodename: eagle
+            targets:
+              - 192.168.50.11:9835
+      - job_name: ib-lab
+        scrape_interval: 60s
+        static_configs:
+          - labels:
+              host: eagle
+            targets:
+              - 192.168.50.11:9105

@@ -1,0 +1,13 @@
+[Unit]
+Description=iperf3 server on the IPoIB address
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/default/ib-perftest
+ExecStart=/usr/bin/iperf3 -s -B ${IB_IP}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
