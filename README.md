@@ -80,6 +80,7 @@ flowchart LR
 | [`grafana/`](grafana) | DCGM GPU dashboard (11 panels, pod attribution) and GPU telemetry dashboard |
 | [`alerting/`](alerting) | Alert rules, n8n triage workflow and design notes (Alertmanager values in `helm/`, n8n manifest in `kubernetes/`) |
 | [`results/`](results) | Fabric bring-up and RDMA baselines: InfiniBand vs RoCE, PCIe bottleneck analysis |
+| [`monitoring/ib-lab-monitor/`](monitoring/ib-lab-monitor) | Automated RDMA tests every 15 min (perftest, iperf3, ping) → Prometheus exporter → Grafana dashboard and public KPIs |
 | [`automation/ansible/`](automation/ansible) | Inventory, `baseline.yml` (configuration as code), `health.yml` (acceptance checks) |
 | [`fabric/`](fabric) | mlx4 driver options, port-type pinning unit, OpenSM unit, interface naming, NetworkManager profiles, [`show_gids`](fabric/show_gids) (GID table without OFED) |
 
@@ -105,6 +106,7 @@ flowchart LR
 - [x] Tailscale remote access; Open WebUI on Kubernetes
 - [x] InfiniBand and RoCE link bring-up, perftest baselines ([results](results/fabric-bringup-2026-12-08.md))
 - [x] Ansible: idempotent baseline, drift detection, 23 automated health checks ([automation/ansible](automation/ansible))
+- [x] Automated RDMA link tests with Prometheus, Grafana and live public KPIs on [primekpi.io](https://primekpi.io/#rdma) ([results](results/rdma-monitoring-2026-12-12.md))
 - [ ] NFS over RDMA and an `nfs-rdma` StorageClass
 - [ ] RDMA for pods: RDMA shared device plugin, Multus, IPoIB CNI
 - [x] Alertmanager notifications to Slack and AI alert triage with n8n and a local LLM ([alerting](alerting))

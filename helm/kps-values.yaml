@@ -44,6 +44,11 @@ prometheus:
         static_configs:
           - targets: ['192.168.50.11:9835']
             labels: {nodename: eagle}
+      - job_name: ib-lab            # RDMA link tests (monitoring/ib-lab-monitor), every 15 min
+        scrape_interval: 60s
+        static_configs:
+          - targets: ['192.168.50.11:9105']
+            labels: {host: eagle}
 
 alertmanager:
   service:

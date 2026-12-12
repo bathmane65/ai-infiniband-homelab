@@ -1,7 +1,8 @@
-# Add under scrape_configs: in prometheus.yml (e.g. the Prometheus on the V15 laptop)
+# For a standalone Prometheus: merge this job into scrape_configs in prometheus.yml.
+# (The cluster's kube-prometheus-stack gets the same job from helm/kps-values.yaml.)
+scrape_configs:
   - job_name: ib-lab
     scrape_interval: 60s
     static_configs:
-      - targets: ["192.168.50.11:9105"]
-        labels:
-          host: eagle
+      - targets: ['192.168.50.11:9105']
+        labels: {host: eagle}

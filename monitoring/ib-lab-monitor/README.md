@@ -49,11 +49,15 @@ sudo ufw allow from 192.168.0.0/16 to any port 9105 proto tcp
 
 ## 4. Prometheus
 
-Replace `EAGLE_LAN_IP` with eagle's management (1GbE) address.
+- **Kubernetes (kube-prometheus-stack):** the `ib-lab` job is in [`helm/kps-values.yaml`](../../helm/kps-values.yaml) with the other scrape jobs. Helm replaces lists, so always apply the full files, stacked and pinned as in the [install procedure](../../docs/install-procedure.md) (dry run first):
 
-- **Kubernetes (kube-prometheus-stack):** find the release with `helm list -A`, then
-  `helm upgrade <release> prometheus-community/kube-prometheus-stack -n <namespace> --reuse-values -f prometheus/kube-prometheus-stack-values.yaml`
-- **Standalone Prometheus (V15 laptop):** add `prometheus/standalone-scrape.yml` under `scrape_configs:` and restart Prometheus.
+  ```bash
+  helm upgrade kps prometheus-community/kube-prometheus-stack --version 94.5.0 -n monitoring \
+    -f helm/kps-values.yaml -f helm/kps-alerting.yaml --dry-run > /dev/null && echo "dry run OK"
+  helm upgrade kps prometheus-community/kube-prometheus-stack --version 94.5.0 -n monitoring \
+    -f helm/kps-values.yaml -f helm/kps-alerting.yaml
+  ```
+- **Standalone Prometheus:** merge `prometheus/standalone-scrape.yml` into `prometheus.yml` and restart Prometheus.
 
 Check: Prometheus → Status → Targets → `ib-lab` is **UP**.
 
